@@ -4,7 +4,7 @@
     data/stops.json       every stop with its place, its name and its lines, busiest first (from the timetable)
     data/landmarks.json   well-known places: hospitals, stations, malls, ... (from OpenStreetMap)
 
-Run it again about once a month, or when stops or lines change:
+The workflow .github/workflows/publish.yml runs it with --stops one time each week. To run it by hand:
 
     python3 tools/build_data.py                  # downloads the timetable (about 160 MB) and the landmarks
     python3 tools/build_data.py path/to/gtfs.zip # uses a timetable file that you already have

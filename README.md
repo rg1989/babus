@@ -74,7 +74,7 @@ Do these manual checks in the browser:
 
 ## Put it on your phones
 
-GitHub Pages hosts the app from the `main` branch. A push to `main` updates the site in about one minute. The page asks search engines not to list it.
+A workflow publishes the app to GitHub Pages (`.github/workflows/publish.yml`). A push to `main` updates the site in about one minute. The page asks search engines not to list it.
 
 Open <https://rg1989.github.io/babus/> on the phone, then:
 
@@ -109,18 +109,24 @@ The stops and the landmarks are files in `data/`. The app does not ask a server 
 
 ### Update the files
 
-Stops and lines change slowly. Build the files again about once a month.
+**Stops.** The workflow builds the stop file again each Sunday. If the file changed, the workflow commits it to `main` and publishes the site. You do not need to do anything.
+
+- To build the file at a different time, open the Actions tab of the repository. Select "Publish", then "Run workflow".
+- The workflow commits to `main`. Do `git pull` before you change a local copy.
+- GitHub stops the schedule of a public repository after 60 days without activity. If the stops on the site get old, enable the workflow again in the Actions tab.
+
+**Landmarks.** Landmarks change slowly, and the public Overpass servers are often busy. Build this file by hand, about two times each year:
 
 1. Run the script. It needs Python 3 and no other packages.
 
    ```bash
-   python3 tools/build_data.py
+   python3 tools/build_data.py --landmarks
    ```
 
 2. Run the tests.
-3. Commit the two files in `data/` and push.
+3. Commit `data/landmarks.json` and push.
 
-The script downloads the timetable (about 160 MB). If you have the file, give its path: `python3 tools/build_data.py path/to/gtfs.zip`. To build only the stops, add `--stops`. To build only the landmarks, add `--landmarks`.
+To build the two files by hand, run the script with no flag. It downloads the timetable (about 160 MB). If you have the file, give its path: `python3 tools/build_data.py path/to/gtfs.zip`. To build only the stops, add `--stops`.
 
 If the timetable gives fewer than 20,000 stops, the script stops and writes nothing.
 
@@ -135,6 +141,7 @@ The public Overpass servers are often busy. The script tries again for some minu
 | `lib.js`, `lib.test.js` | Logic without a browser, and its tests. |
 | `data/` | Built-in data: the stops with their lines, and the landmarks. |
 | `tools/build_data.py` | Builds the files in `data/`. |
+| `.github/workflows/publish.yml` | Publishes the site. Builds the stop file again each week. |
 | `docs/research/` | Research on data sources and payment. |
 | `docs/superpowers/specs/` | Design notes. |
 

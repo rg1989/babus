@@ -1,0 +1,62 @@
+# Publishes the site to GitHub Pages after each push to main.
+# One time each week it first builds data/stops.json again from the timetable of the Ministry of Transport.
+# The landmarks do not have a schedule: the public Overpass servers fail too often. Build them by hand (see README).
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 2 * * 0' # each Sunday at 02:17 UTC
+  workflow_dispatch:
+    inputs:
+      refresh:
+        description: Build the stop file again before the site is published
+        type: boolean
+        default: true
+
+permissions:
+  contents: write # the weekly run commits the new stop file
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the stop file again
+        if: github.event_name == 'schedule' || inputs.refresh
+        # The script writes nothing if the timetable looks broken (fewer than 20,000 stops).
+        run: python3 tools/build_data.py --stops
+
+      - name: Run the tests
+        run: node --test
+
+      - name: Commit the new stop file
+        if: github.event_name == 'schedule' || inputs.refresh
+        # ponytail: if main moved during the run, the push fails and the run stops. The next run does the work again.
+        run: |
+          if git diff --quiet -- data/stops.json; then
+            echo "The stop file did not change."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update the stop file from the timetable" -- data/stops.json
+          git push
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: .
+
+      - id: deploy
+        uses: actions/deploy-pages@v5

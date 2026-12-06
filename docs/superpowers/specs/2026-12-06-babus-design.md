@@ -69,6 +69,8 @@ Live data refreshes every 30 s. It stops when the page is hidden. When no stop, 
 - If the last check is more than 24 hours old, the app asks the site for the file with a conditional request. It replaces the copy only if the `ETag` (or `Last-Modified`) value changed.
 - If the shape of a data file changes, change the number in the cache name. The app then deletes the old copies.
 - A stop that the ministry removed stays on the map until the next build of the file. A tap on it shows a timetable error.
+- The workflow `.github/workflows/publish.yml` publishes the site after each push to `main`. Each Sunday it first builds `data/stops.json` again and commits the file if it changed. For this, GitHub Pages uses "GitHub Actions" as its source: a push that a workflow makes does not start the old branch build.
+- The landmarks have no schedule, because the public Overpass servers fail too often for an automatic job.
 
 ## Error handling
 
@@ -89,5 +91,5 @@ Live data refreshes every 30 s. It stops when the page is hidden. When no stop, 
 - A label of a route option hides when the map has no room for it. The card in the list stays.
 - A first-time-user test with an agent that did not know the app gave 6 of 10 for ease and 6 of 10 for polish. Its findings are fixed, but the test did not run again.
 - The app decides that a bus passed a stop from the straight-line distance between them. On a route that goes near the stop two times, this can be wrong.
-- The files in `data/` get old. Build them again about once a month.
+- The landmark file gets old. Build it again by hand about two times each year. The stop file is at most one week old.
 - A place that is drawn two times in OpenStreetMap can show as two landmarks.
