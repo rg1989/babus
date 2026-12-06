@@ -6,14 +6,15 @@
   <title>Babus</title>
   <meta name="description" content="Live bus locations and trip planning in Israel. No ads.">
   <meta name="robots" content="noindex">
-  <meta name="theme-color" content="#f2f3f0" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0c0c0c" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" id="theme-color" content="#4f46e5">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Babus">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="icon" href="icon-32.png" type="image/png" sizes="32x32">
+  <link rel="icon" href="icon-192.png" type="image/png" sizes="192x192">
   <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
@@ -22,11 +23,17 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div id="splash" class="splash" aria-hidden="true">
+    <img src="icon.svg" alt="" width="108" height="108">
+    <span class="spin"></span>
+  </div>
+  <div class="bar" aria-hidden="true"></div>
   <div id="map" aria-label="Map of live buses"></div>
 
   <header class="top">
     <form id="search" class="card search" role="search">
       <span class="ic" data-ic="search"></span>
+      <span class="spin"></span>
       <input id="q" type="search" placeholder="Where to?" autocomplete="off" autocapitalize="off"
              spellcheck="false" enterkeyhint="search" dir="auto" aria-label="Destination">
       <button id="q-clear" type="button" class="ghost" aria-label="Clear destination" hidden>

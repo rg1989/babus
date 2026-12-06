@@ -60,6 +60,21 @@ const store = {
 const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' });
 const hm = (t) => clock.format(new Date(t));
 
+/** Short vibration. Works on Android. iPhones have no web vibration, so nothing happens there. */
+const BUZZ = { tap: 10, select: 18, success: [14, 60, 24], warning: [30, 80, 30] };
+function haptic(kind = 'tap') {
+  try { navigator.vibrate?.(BUZZ[kind]); } catch { /* not allowed before the first touch */ }
+}
+// Every button and bus marker gives a light tick.
+document.addEventListener('click', (e) => { if (e.target.closest?.('button, .bus')) haptic('tap'); }, true);
+
+/** Show the top loading bar while a load that the user started is running. */
+let pending = 0;
+function busy(promise) {
+  document.body.classList.toggle('loading', ++pending > 0);
+  return promise.finally(() => document.body.classList.toggle('loading', --pending > 0));
+}
+
 async function getJSON(base, path, params) {
   const res = await fetch(`${base}${path}?${new URLSearchParams(params)}`, { signal: AbortSignal.timeout(20_000) });
   if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
@@ -97,7 +112,18 @@ const base = L.maplibreGL({
   style: styleUrl(),
   attribution: '<a href="https://openfreemap.org">OpenFreeMap</a> © <a href="https://www.openmaptiles.org">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
 }).addTo(map);
-dark.addEventListener('change', () => { base.getMaplibreMap().setStyle(styleUrl()); if (trip) drawTrip(false); });
+// The launch screen stays until the base map has drawn, or 4 seconds at most.
+let splashDone = false;
+const syncThemeColor = () => { if (splashDone) $('theme-color').content = css('--map-bg'); };
+function hideSplash() {
+  if (splashDone) return;
+  splashDone = true;
+  $('splash').classList.add('done');
+  syncThemeColor();
+}
+base.getMaplibreMap().once('load', hideSplash);
+setTimeout(hideSplash, 4000);
+dark.addEventListener('change', () => { base.getMaplibreMap().setStyle(styleUrl()); syncThemeColor(); if (trip) drawTrip(false); });
 
 const tripLayer = L.layerGroup().addTo(map);
 const busLayer = L.layerGroup().addTo(map);
@@ -140,7 +166,7 @@ $('locate').addEventListener('click', () => {
   if (!('geolocation' in navigator)) return flash('This browser has no location service');
   navigator.geolocation.getCurrentPosition(
     (pos) => { onPosition(pos); go(); },
-    () => flash('Location is off. Allow it in the browser settings.'),
+    () => { haptic('warning'); flash('Location is off. Allow it in the browser settings.'); },
     GEO,
   );
 });
@@ -229,7 +255,7 @@ function describe() {
 
 let timer = 0;
 let ticket = 0;
-async function refresh() {
+async function refresh(auto = false) {
   clearTimeout(timer);
   const my = ++ticket;
   try {
@@ -239,7 +265,7 @@ async function refresh() {
       setStatus('idle', 'Zoom in to see live buses');
     } else {
       const now = Date.now();
-      const rows = latestPerVehicle(await fetchBuses(now), now);
+      const rows = latestPerVehicle(await (auto ? fetchBuses(now) : busy(fetchBuses(now))), now);
       if (my !== ticket) return;
       await ensureRoutes(rows);
       if (my !== ticket) return;
@@ -254,7 +280,7 @@ async function refresh() {
     setStatus('err', navigator.onLine === false ? 'You are offline' : 'Live data is not answering. Trying again…');
     updateLive();
   } finally {
-    if (my === ticket && !document.hidden) timer = setTimeout(refresh, REFRESH_MS);
+    if (my === ticket && !document.hidden) timer = setTimeout(() => refresh(true), REFRESH_MS);
   }
 }
 
@@ -397,6 +423,7 @@ function aboutCard() {
   $('sheet-title').textContent = 'About the data';
   const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener', text });
   return h('div', { class: 'about' },
+    h('div', { class: 'brand' }, h('img', { src: 'icon.svg', alt: '', width: 44, height: 44 }), 'Babus'),
     h('div', { class: 'p' }, h('div', { class: 'k', text: 'Live buses' }),
       'Positions come from the Ministry of Transport through ', link('https://open-bus-map-search.hasadna.org.il/', 'Open Bus'),
       ' by Hasadna. They arrive 2 to 4 minutes late. Each bus shows how old its position is.'),
@@ -416,8 +443,14 @@ function updateLive() {
     const b = buses.find((x) => x.siri_ride__vehicle_ref === selectedBus);
     if (b) ageEl.textContent = `${formatAge((now - Date.parse(b.recorded_at_time)) / 1000)} ago`;
   }
-  for (const { leg, el, text, btn } of liveEls) {
+  for (const entry of liveEls) {
+    const { leg, el, text, btn } = entry;
     const s = fetchOk ? rideStatus(leg, buses, now) : { kind: 'wait' };
+    if (entry.last && entry.last !== s.kind) {
+      if (s.kind === 'live') haptic('success');
+      if (s.kind === 'missing') haptic('warning');
+    }
+    entry.last = s.kind;
     el.dataset.k = s.kind;
     text.textContent = {
       live: () => `Live. Seen ${formatAge(s.age)} ago.`,
@@ -427,7 +460,7 @@ function updateLive() {
       wait: () => 'Checking the live position…',
     }[s.kind]();
     btn.hidden = s.kind !== 'live';
-    btn.onclick = s.bus ? () => focusBus(s.bus) : null;
+    btn.onclick = s.bus ? () => { focusBus(s.bus); haptic('select'); } : null;
   }
 }
 setInterval(updateLive, 1000);
@@ -465,10 +498,12 @@ function showResults(list, note) {
     )))));
 }
 
+const searchBusy = (on) => $('search').classList.toggle('busy', on);
 const runSearch = debounce(async () => {
   const text = q.value.trim();
   const my = ++searchSeq;
-  if (text.length < 2) return showResults(null);
+  if (text.length < 2) { searchBusy(false); return showResults(null); }
+  searchBusy(true);
   // The search is biased to about 1 km around you. The exact position is not sent.
   const c = me ?? { lat: map.getCenter().lat, lon: map.getCenter().lng };
   try {
@@ -479,6 +514,8 @@ const runSearch = debounce(async () => {
   } catch (err) {
     console.warn('Search failed', err);
     if (my === searchSeq) showResults(null, 'Search is not answering. Try again.');
+  } finally {
+    if (my === searchSeq) searchBusy(false);
   }
 }, 280);
 
@@ -491,6 +528,7 @@ $('q-clear').addEventListener('click', () => {
   q.value = '';
   $('q-clear').hidden = true;
   searchSeq++;
+  searchBusy(false);
   showResults(null);
   if (trip) clearTrip(); else q.focus();
 });
@@ -507,6 +545,8 @@ const shownLegs = (it) => it.legs.filter((l) => l.mode !== 'WALK' || l.duration 
 
 async function planTo(dest) {
   searchSeq++;
+  searchBusy(false);
+  haptic('select');
   showResults(null);
   q.value = dest.name;
   q.blur();
@@ -518,11 +558,11 @@ async function planTo(dest) {
   showSheet('trip');
   drawTrip(false);
   try {
-    const data = await getJSON(TRANSITOUS, '/v5/plan', {
+    const data = await busy(getJSON(TRANSITOUS, '/v5/plan', {
       fromPlace: `${from.lat.toFixed(6)},${from.lon.toFixed(6)}`,
       toPlace: `${dest.lat.toFixed(6)},${dest.lon.toFixed(6)}`,
       numItineraries: 5, detailedTransfers: false,
-    });
+    }));
     if (trip !== my) return;
     // Offer a walk of up to 30 minutes. A short walk goes first, a long one goes last.
     const walk = (data.direct ?? []).find((d) => d.duration <= 1800);
@@ -679,7 +719,7 @@ function liveLine(leg) {
 }
 
 // ---------- wiring ----------
-const refreshSoon = debounce(refresh, 400);
+const refreshSoon = debounce(() => refresh(), 400);
 map.on('moveend', () => {
   store.set('babus.view', { c: [map.getCenter().lat, map.getCenter().lng], z: map.getZoom() });
   if (!tripBusLegs().length) refreshSoon(); // trip mode does not depend on the visible area
@@ -689,6 +729,6 @@ map.on('click', () => {
   if (sheetMode === 'bus') closeSheet();
 });
 document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(timer) : refresh()));
-addEventListener('online', refresh);
+addEventListener('online', () => refresh());
 
 refresh();

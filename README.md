@@ -25,6 +25,7 @@ Do not open `index.html` directly from the disk. The browser blocks the scripts 
 - **Inspect a bus.** Tap a bus to see its destination, operator, speed, and the age of its position.
 - **Plan a trip.** Type a place in "Where to?" and select a result. Select a route option to draw it on the map.
 - **Find your bus.** For a bus leg, the app marks the exact bus of the planned trip in colour. Tap "Show" to go to it. If the trip started and no bus reports a position, the app tells you that the bus may not be running.
+- **Feel it.** On Android the app gives a short vibration on each tap, when it finds your bus, and when your bus stops reporting. iPhones do not support vibration from web apps.
 
 ## Test it
 
