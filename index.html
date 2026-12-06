@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Babus</title>
+  <meta name="description" content="Live bus locations and trip planning in Israel. No ads.">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#f2f3f0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0c0c0c" media="(prefers-color-scheme: dark)">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Babus">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"
+        integrity="sha384-MinO0mNliZ3vwppuPOUnGa+iq619pfMhLVUXfC4LHwSCvF9H+6P/KO4Q7qBOYV5V" crossorigin="">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="map" aria-label="Map of live buses"></div>
+
+  <header class="top">
+    <form id="search" class="card search" role="search">
+      <span class="ic" data-ic="search"></span>
+      <input id="q" type="search" placeholder="Where to?" autocomplete="off" autocapitalize="off"
+             spellcheck="false" enterkeyhint="search" dir="auto" aria-label="Destination">
+      <button id="q-clear" type="button" class="ghost" aria-label="Clear destination" hidden>
+        <span class="ic" data-ic="x"></span>
+      </button>
+    </form>
+    <ul id="results" class="card results" hidden></ul>
+    <label id="lines-chip" class="card chip">
+      <span class="ic" data-ic="bus"></span>
+      <input id="lines" type="text" placeholder="All lines" autocomplete="off" enterkeyhint="done"
+             dir="auto" aria-label="Show only these line numbers">
+    </label>
+  </header>
+
+  <button id="locate" class="card fab" type="button" aria-label="Go to my location">
+    <span class="ic" data-ic="locate"></span>
+  </button>
+
+  <button id="status" class="card status" type="button" data-s="busy" aria-label="Live data status. Open data sources.">
+    <span class="dot"></span>
+    <span id="status-text" role="status">Finding buses…</span>
+    <span class="ic small" data-ic="info"></span>
+  </button>
+
+  <section id="sheet" class="card sheet" hidden>
+    <div class="sheet-head">
+      <button id="sheet-grab" class="grab" type="button" aria-label="Collapse or expand panel"></button>
+      <h2 id="sheet-title" dir="auto"></h2>
+      <button id="sheet-close" type="button" class="ghost" aria-label="Close panel">
+        <span class="ic" data-ic="x"></span>
+      </button>
+    </div>
+    <div id="sheet-body" class="sheet-body"></div>
+  </section>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
+          integrity="sha384-SYKAG6cglRMN0RVvhNeBY0r3FYKNOJtznwA0v7B5Vp9tr31xAHsZC0DqkQ/pZDmj" crossorigin=""></script>
+  <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"
+          integrity="sha384-tXYNKOHx4T02jMP7YYCtBxPIv1B5gaA5mcVPBzqMp6d7VzWzxJgI2aWF/nJLrQdS" crossorigin=""></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
