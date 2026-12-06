@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   latestPerVehicle, destinationOf, formatAge, formatDuration, decodePolyline,
   parseLines, lineRefOf, isSameRide, rideStatus, strideWindow, placeSubtitle,
+  metres, formatDistance, tripStartMs, departureOf, stopBoard, hasPassed,
+  tripParts, routeKey, labelSpots, placeLabels, landmarksAlong, findLandmarks, stopInfo, stopsIn, clockSpan,
 } from './lib.js';
 
 const NOW = Date.parse('2026-12-06T21:45:00Z');
@@ -131,4 +133,188 @@ test('placeSubtitle prefers the city of a search result', () => {
 
 test('strideWindow can look further back for a single route', () => {
   assert.equal(strideWindow(NOW, 12).from, '2026-12-06T21:33:00Z');
+});
+
+// ---------- stops ----------
+// Shape of a real Transitous stop time (2026-12-07, stop 25557, line 14).
+const stopTime = (o = {}) => ({
+  place: { scheduledDeparture: '2026-12-06T22:33:00Z', departure: '2026-12-06T22:33:00Z' },
+  mode: 'BUS', headsign: 'תל אביב יפו_בבלי', agencyName: 'דן',
+  routeId: 'il-Israel-MOT_2320', routeShortName: '14', displayName: '14',
+  tripId: '20261207_00:10_il-Israel-MOT_585757631_061226', ...o,
+});
+const at = (hhmm) => ({ scheduledDeparture: `2026-12-06T${hhmm}:00Z`, departure: `2026-12-06T${hhmm}:00Z` });
+
+test('tripStartMs reads the start of a trip from its id', () => {
+  // 22:33 UTC is 00:33 in Israel. The trip left its first stop at 00:10, 23 minutes before.
+  assert.equal(tripStartMs('20261207_00:10_il-Israel-MOT_585757631_061226', Date.parse('2026-12-06T22:33:00Z')), Date.parse('2026-12-06T22:10:00Z'));
+  // A trip that started before midnight.
+  assert.equal(tripStartMs('20261206_23:50_il-Israel-MOT_1_061226', Date.parse('2026-12-06T22:05:00Z')), Date.parse('2026-12-06T21:50:00Z'));
+  assert.ok(Number.isNaN(tripStartMs('no-time-here', NOW)));
+});
+
+test('departureOf makes a stop time match its live bus', () => {
+  const dep = departureOf(stopTime());
+  assert.equal(dep.time, Date.parse('2026-12-06T22:33:00Z'));
+  assert.equal(dep.routeShortName, '14');
+  assert.equal(isSameRide(row({ siri_route__line_ref: 2320, siri_ride__scheduled_start_time: '2026-12-06T22:10:00+00:00' }), dep), true);
+  assert.equal(isSameRide(row({ siri_route__line_ref: 2320, siri_ride__scheduled_start_time: '2026-12-06T22:30:00+00:00' }), dep), false);
+});
+
+test('stopBoard groups departures by line and direction, soonest first', () => {
+  const now = Date.parse('2026-12-06T22:30:00Z');
+  const board = stopBoard([
+    stopTime({ place: at('22:33') }),
+    stopTime({ place: at('22:41'), routeShortName: '79', displayName: '79', headsign: 'עירייה', routeId: 'il-Israel-MOT_43429' }),
+    stopTime({ place: at('22:53') }),
+    stopTime({ place: at('22:36'), headsign: 'חולון' }),
+  ], now);
+  assert.deepEqual(board.map((r) => [r.deps[0].routeShortName, r.deps[0].headsign, r.deps.length]), [['14', 'תל אביב יפו_בבלי', 2], ['14', 'חולון', 1], ['79', 'עירייה', 1]]);
+});
+
+test('stopBoard keeps an overdue bus only while it is still coming', () => {
+  const now = Date.parse('2026-12-06T22:40:00Z');
+  const times = [stopTime({ place: at('22:33') }), stopTime({ place: at('22:53') }), stopTime({ place: at('22:58'), cancelled: true })];
+  assert.deepEqual(stopBoard(times, now).map((r) => r.deps.map((d) => d.late)), [[false]]);
+  const late = stopBoard(times, now, () => true);
+  assert.deepEqual(late[0].deps.map((d) => d.late), [true, false]);
+});
+
+test('hasPassed is true only when the bus moved away from the stop', () => {
+  const stop = { lat: 32.0700, lon: 34.7700 };
+  const p = (lat, t) => ({ lat, lon: 34.7700, t });
+  assert.equal(hasPassed([p(32.060, 1), p(32.065, 2), p(32.069, 3)], stop), false); // coming
+  assert.equal(hasPassed([p(32.069, 3), p(32.072, 4), p(32.075, 5)], stop), true);  // gone
+  assert.equal(hasPassed([p(32.075, 5), p(32.069, 3), p(32.072, 4)], stop), true);  // order does not matter
+  assert.equal(hasPassed([p(32.0701, 1), p(32.0703, 2)], stop), false);            // waiting at the stop
+  assert.equal(hasPassed([p(32.09, 1)], stop), false);
+  assert.equal(hasPassed([], stop), false);
+});
+
+test('metres and formatDistance', () => {
+  const d = metres({ lat: 32.07, lon: 34.77 }, { lat: 32.08, lon: 34.77 });
+  assert.ok(d > 1100 && d < 1125, `${d}`);
+  assert.equal(formatDistance(347), '350 m');
+  assert.equal(formatDistance(4), '10 m');
+  assert.equal(formatDistance(1240), '1.2 km');
+});
+
+// ---------- trip options ----------
+const walkLeg = (duration, distance) => ({ mode: 'WALK', duration, distance, from: { name: 'a' }, to: { name: 'b' } });
+const rideLeg = (routeId, from, to, duration = 600) => ({ mode: 'BUS', routeId, duration, from: { stopId: from }, to: { stopId: to } });
+
+test('tripParts adds up walking, waiting and riding', () => {
+  const it = { duration: 2400, legs: [walkLeg(120, 110), rideLeg('r1', 's1', 's2', 900), walkLeg(60, 50), rideLeg('r2', 's3', 's4', 600), walkLeg(540, 600)] };
+  assert.deepEqual(tripParts(it), { walk: 720, ride: 1500, wait: 180, walkMetres: 760 });
+  assert.deepEqual(tripParts({ duration: 900, legs: [walkLeg(900, 1100)] }), { walk: 900, ride: 0, wait: 0, walkMetres: 1100 });
+});
+
+test('routeKey is the same for a later departure of the same route', () => {
+  const a = { legs: [walkLeg(120, 100), rideLeg('r1', 's1', 's2'), walkLeg(60, 50)] };
+  const later = { legs: [walkLeg(130, 100), rideLeg('r1', 's1', 's2'), walkLeg(60, 50)] };
+  const other = { legs: [walkLeg(120, 100), rideLeg('r9', 's1', 's2'), walkLeg(60, 50)] };
+  assert.equal(routeKey(a), routeKey(later));
+  assert.notEqual(routeKey(a), routeKey(other));
+  assert.equal(routeKey({ legs: [walkLeg(900, 1100)] }), 'walk');
+});
+
+test('labelSpots puts each label where its route is alone', () => {
+  const shared = Array.from({ length: 20 }, (_, i) => [32, 34.70 + i * 0.001]);
+  const north = Array.from({ length: 20 }, (_, i) => [32 + i * 0.001, 34.72]);
+  const south = Array.from({ length: 20 }, (_, i) => [32 - i * 0.001, 34.72]);
+  const [a, b] = labelSpots([[...shared, ...north], [...shared, ...south]]);
+  assert.ok(a[0] > 32.005, `north label at ${a}`);
+  assert.ok(b[0] < 31.995, `south label at ${b}`);
+  // Two routes on the same streets: the label goes to the middle. No route: no label.
+  assert.deepEqual(labelSpots([shared, shared, []]), [shared[10], shared[10], null]);
+});
+
+// ---------- stop labels ----------
+test('placeLabels keeps labels off other stops and off each other', () => {
+  const sides = placeLabels([
+    { x: 100, y: 100, w: 40 },   // free: label goes to the right
+    { x: 300, y: 100, w: 40 },   // a stop sits just to its right: label goes to the left
+    { x: 320, y: 100, w: 40 },   // the stop before is on its left: right is free
+    { x: 200, y: 104, w: 60 },   // labels of other stops are on both sides: no label
+  ]);
+  assert.deepEqual(sides, ['right', 'left', 'right', null]);
+});
+
+// ---------- landmarks ----------
+// A straight street going east at latitude 32. 0.001 degrees of longitude is about 94 m.
+const street = Array.from({ length: 11 }, (_, i) => [32, 34.80 + i * 0.002]);
+const marks = [
+  [32.0006, 34.816, 'shop', 1, 'קניון', 'Big Mall'],
+  [32.0005, 34.803, 'hospital', 1, 'בית חולים', 'General Hospital'],
+  [32.0100, 34.810, 'school', 1, 'אוניברסיטה', 'Far University'],   // 1.1 km from the street
+  [32.0004, 34.811, 'park', 3, 'גן', 'Small Garden'],
+  [32.0004, 34.807, 'sight', 2, 'מוזיאון', 'City Museum'],
+];
+
+test('landmarksAlong lists the places near a route in travel order', () => {
+  assert.deepEqual(landmarksAlong(street, marks).map((m) => m[5]), ['General Hospital', 'City Museum', 'Small Garden', 'Big Mall']);
+  // With room for two, the two most important stay.
+  assert.deepEqual(landmarksAlong(street, marks, { max: 2 }).map((m) => m[5]), ['General Hospital', 'Big Mall']);
+  // The route is two long segments here. A place next to the middle of a segment still counts.
+  assert.deepEqual(landmarksAlong([street[0], street[5], street[10]], marks, { max: 1 }).map((m) => m[5]), ['General Hospital']);
+  assert.deepEqual(landmarksAlong([], marks), []);
+});
+
+test('findLandmarks matches a name or a kind of place, nearest first', () => {
+  const here = { lat: 32, lon: 34.815 };
+  assert.deepEqual(findLandmarks('mall', marks, here).map((m) => m[5]), ['Big Mall']);
+  assert.deepEqual(findLandmarks('בית חולים', marks, here).map((m) => m[5]), ['General Hospital']);
+  // "hospital" is also a kind of place, so a hospital with another name is found too.
+  const more = [...marks, [32.02, 34.815, 'hospital', 1, 'איכילוב', 'Ichilov']];
+  assert.deepEqual(findLandmarks('Hospital', more, here).map((m) => m[5]), ['General Hospital', 'Ichilov']);
+  assert.deepEqual(findLandmarks('zzz', marks, here), []);
+  assert.deepEqual(findLandmarks('m', marks, here), []); // too short to mean anything
+});
+
+test('findLandmarks puts a well-known place before a small one that is a little nearer', () => {
+  const here = { lat: 32.0853, lon: 34.7818 };
+  const places = [
+    [32.0853, 34.7909, 'hospital', 2, 'מרפאות', 'Clinics'],          // about 860 m away
+    [32.0853, 34.7920, 'hospital', 1, 'איכילוב', 'Ichilov Hospital'], // about 960 m away
+    [32.0853, 34.7828, 'hospital', 2, 'מרפאה קרובה', 'Near Clinic'], // about 95 m away: still first
+  ];
+  assert.deepEqual(findLandmarks('hospital', places, here).map((m) => m[5]), ['Near Clinic', 'Ichilov Hospital', 'Clinics']);
+});
+
+test('findLandmarks uses the other words of the text as the name: "Wolfson hospital"', () => {
+  const here = { lat: 32.0853, lon: 34.7818 };
+  const places = [
+    [32.0853, 34.7920, 'hospital', 1, 'איכילוב', 'Ichilov Hospital'],              // near
+    [32.03501, 34.76354, 'hospital', 1, 'מרכז רפואי וולפסון', 'Wolfson Medical Center'], // far
+    [32.03639, 34.76251, 'shop', 1, 'קניון וולפסון', 'Wolfson Mall'],
+  ];
+  assert.deepEqual(findLandmarks('Wolfson hospital', places, here).map((m) => m[5]), ['Wolfson Medical Center']);
+  assert.deepEqual(findLandmarks('hospital wolfson', places, here).map((m) => m[5]), ['Wolfson Medical Center']);
+  assert.deepEqual(findLandmarks('בית חולים וולפסון', places, here).map((m) => m[5]), ['Wolfson Medical Center']);
+  // A part of the kind word alone still means "the nearest ones".
+  assert.deepEqual(findLandmarks('hosp', places, here).map((m) => m[5]), ['Ichilov Hospital', 'Wolfson Medical Center']);
+});
+
+test('stopInfo reads one row of the built-in stop list', () => {
+  assert.deepEqual(stopInfo([13559, 32.08532, 34.78181, 'אבן גבירול/ארלוזורוב', 21234, 0, 5, '79', '14', '5']), {
+    id: 'il-Israel-MOT_13559', name: 'אבן גבירול/ארלוזורוב', lat: 32.08532, lon: 34.78181, code: 21234, mode: 'BUS', count: 5, top: ['79', '14', '5'],
+  });
+  // A train station has no line numbers. Its mode gives it a different colour.
+  const station = stopInfo([17038, 32.0837, 34.7982, 'תל אביב סבידור מרכז', 17038, 2, 0]);
+  assert.equal(station.mode, 'RAIL');
+  assert.deepEqual(station.top, []);
+  assert.equal(stopInfo([1, 32, 34, 'רכבת קלה', 2, 1, 1, 'R1']).mode, 'TRAM');
+});
+
+test('stopsIn keeps the stops of an area', () => {
+  const rows = [[1, 32.08, 34.78, 'a', 1, 0, 0], [2, 32.2, 34.78, 'north of it', 2, 0, 0], [3, 32.08, 34.9, 'east of it', 3, 0, 0]];
+  assert.deepEqual(stopsIn(rows, { south: 32.07, west: 34.77, north: 32.09, east: 34.79 }).map((r) => r[0]), [1]);
+  assert.deepEqual(stopsIn([], { south: 0, west: 0, north: 90, east: 90 }), []);
+});
+
+test('clockSpan agrees with the two clock times that the screen shows', () => {
+  // 01:20:10 to 01:37:40 is 17.5 minutes, but the screen shows 01:20 and 01:37: that is 17 minutes.
+  assert.equal(clockSpan('2026-12-06T23:20:10Z', '2026-12-06T23:37:40Z'), 17 * 60);
+  assert.equal(clockSpan('2026-12-06T23:20:50Z', '2026-12-06T23:21:05Z'), 60);
+  assert.equal(clockSpan('2026-12-06T23:20:00Z', '2026-12-06T23:20:59Z'), 0);
 });

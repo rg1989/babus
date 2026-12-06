@@ -23,12 +23,36 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- Launch screen: the logo itself is the loader. Its ring turns while the map loads. -->
   <div id="splash" class="splash" aria-hidden="true">
-    <img src="icon.svg" alt="" width="108" height="108">
-    <span class="spin"></span>
+    <svg viewBox="0 0 512 512" width="128" height="128">
+      <defs>
+        <linearGradient id="s-bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#6366f1"/><stop offset=".5" stop-color="#4f46e5"/><stop offset="1" stop-color="#4338ca"/>
+        </linearGradient>
+        <radialGradient id="s-glow" cx=".2" cy=".12" r=".85">
+          <stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset=".6" stop-color="#fff" stop-opacity="0"/>
+        </radialGradient>
+        <filter id="s-lift" x="-30%" y="-30%" width="160%" height="170%">
+          <feDropShadow dx="0" dy="10" stdDeviation="11" flood-color="#1e1b4b" flood-opacity=".38"/>
+        </filter>
+      </defs>
+      <rect width="512" height="512" rx="116" fill="url(#s-bg)"/>
+      <rect width="512" height="512" rx="116" fill="url(#s-glow)"/>
+      <circle cx="256" cy="256" r="168" fill="none" stroke="#fff" stroke-opacity=".2" stroke-width="6"/>
+      <circle class="orbit" cx="256" cy="256" r="168" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-dasharray="250 806"/>
+      <g filter="url(#s-lift)">
+        <path d="M232 121 L280 121 L256 89 Z" fill="#fff" stroke="#fff" stroke-width="10" stroke-linejoin="round" transform="rotate(45 256 256)"/>
+        <circle cx="256" cy="256" r="112" fill="#fff"/>
+      </g>
+      <g transform="translate(179.2 181) scale(6.4)" fill="none" stroke="#4f46e5" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="3" width="16" height="15" rx="3"/>
+        <path d="M4 11h16M8 18v2.5M16 18v2.5M8.5 14.6h.01M15.5 14.6h.01"/>
+      </g>
+    </svg>
   </div>
   <div class="bar" aria-hidden="true"></div>
-  <div id="map" aria-label="Map of live buses"></div>
+  <div id="map" aria-label="Map of bus stops and live buses"></div>
 
   <header class="top">
     <form id="search" class="card search" role="search">
@@ -43,8 +67,11 @@
     <ul id="results" class="card results" hidden></ul>
     <label id="lines-chip" class="card chip">
       <span class="ic" data-ic="bus"></span>
-      <input id="lines" type="text" placeholder="All lines" autocomplete="off" enterkeyhint="done"
-             dir="auto" aria-label="Show only these line numbers">
+      <input id="lines" type="text" placeholder="Track a line" autocomplete="off" enterkeyhint="done"
+             dir="auto" aria-label="Line numbers to track on the map">
+      <button id="lines-clear" type="button" class="chip-x" aria-label="Stop tracking lines" hidden>
+        <span class="ic" data-ic="x"></span>
+      </button>
     </label>
   </header>
 
@@ -52,9 +79,9 @@
     <span class="ic" data-ic="locate"></span>
   </button>
 
-  <button id="status" class="card status" type="button" data-s="busy" aria-label="Live data status. Open data sources.">
+  <button id="status" class="card status" type="button" data-s="busy" aria-label="Status. Open data sources.">
     <span class="dot"></span>
-    <span id="status-text" role="status">Finding buses…</span>
+    <span id="status-text" role="status">Finding stops…</span>
     <span class="ic small" data-ic="info"></span>
   </button>
 

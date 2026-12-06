@@ -2,15 +2,18 @@
 import {
   latestPerVehicle, destinationOf, formatAge, formatDuration, decodePolyline,
   parseLines, lineRefOf, isSameRide, rideStatus, strideWindow, placeSubtitle,
+  metres, formatDistance, departureOf, stopBoard, hasPassed, tripParts, routeKey, labelSpots,
+  placeLabels, landmarksAlong, findLandmarks, stopInfo, stopsIn, clockSpan,
 } from './lib.js';
 
 const STRIDE = 'https://open-bus-stride-api.hasadna.org.il';
 const TRANSITOUS = 'https://api.transitous.org/api';
 const REFRESH_MS = 30_000;
-// ponytail: buses are fetched for the visible area only, so wide views are blocked.
-// If you need a whole city at once, add a server-side filter by line (siri_routes__ids).
-const MIN_ZOOM = 13;
+const STOP_ZOOM = 15;          // stops show from this zoom
+const LABEL_ZOOM = 16;         // and their line numbers from this one
+// ponytail: a tracked line is fetched for the visible area only, so wide views are blocked.
 const MIN_ZOOM_FILTERED = 11;
+const OVERDUE_MIN = 20;        // how long a late bus can stay on a stop board
 const STALE_S = 240;
 const TEL_AVIV = [32.0853, 34.7818];
 const ISRAEL = L.latLngBounds([28.5, 32.5], [34.5, 37.5]);
@@ -25,7 +28,14 @@ const ICONS = {
   locate: '<svg viewBox="0 0 24 24"><path d="M3 11 21 3l-8 18-2.2-7.8z"/></svg>',
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.8h.01"/></svg>',
   chevron: '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+  wait: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  hospital: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8.5v7M8.5 12h7"/></svg>',
+  school: '<svg viewBox="0 0 24 24"><path d="m3 9 9-4.5L21 9l-9 4.5z"/><path d="M7 11.2V16c1.4 1.3 3.1 2 5 2s3.6-.7 5-2v-4.8M21 9v5"/></svg>',
+  shop: '<svg viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6z"/><path d="M9 8V7a3 3 0 0 1 6 0v1"/></svg>',
+  park: '<svg viewBox="0 0 24 24"><path d="M12 3 6.5 10h3L5 16h14l-4.5-6h3z"/><path d="M12 16v5"/></svg>',
+  sight: '<svg viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>',
 };
+const KIND_NAME = { hospital: 'Hospital', train: 'Train station', bus: 'Bus station', school: 'Campus', shop: 'Shopping', park: 'Park', sight: 'Landmark' };
 const PIN = '<svg viewBox="0 0 34 42"><path d="M17 41C17 41 3 27.5 3 16.5a14 14 0 0 1 28 0C31 27.5 17 41 17 41z" fill="currentColor" stroke="#fff" stroke-width="2.5"/><circle cx="17" cy="16.5" r="5" fill="#fff"/></svg>';
 
 // ---------- small helpers ----------
@@ -88,20 +98,23 @@ let me = null;            // { lat, lon } once the browser gives a position
 let buses = [];           // newest Stride row per vehicle
 let fetchOk = false;      // false until a live fetch succeeds
 let lines = parseLines(store.get('babus.lines'));
-let trip = null;          // { dest, from, fromIsMe, itins, sel, error }
+let trip = null;          // { dest, from, fromIsMe, itins, keys, sel, error }
+let stop = null;          // selected stop: { id, name, lat, lon, code, times, board, error }
+let tracks = new Map();   // vehicle ref -> recent positions [{ lat, lon, t }]
 let selectedBus = null;   // vehicle ref
-let sheetMode = null;     // 'trip' | 'bus' | 'about'
+let sheetMode = null;     // 'trip' | 'stop' | 'bus' | 'about'
 const routes = new Map(); // line_ref -> { name, dest, agency, train }
+const siriIds = new Map(); // line_ref -> Stride route ids
 
 const isBusLeg = (leg) => (leg.mode === 'BUS' || leg.mode === 'COACH') && lineRefOf(leg.routeId) != null;
 const tripBusLegs = () => (trip?.itins?.[trip.sel]?.legs ?? []).filter(isBusLeg);
-const wide = matchMedia('(min-width: 760px)');
+const wide = matchMedia('(min-width: 700px)'); // also a phone on its side
 
 // ---------- map ----------
 const view = store.get('babus.view');
 const mapEl = $('map');
 const map = L.map(mapEl, { zoomControl: false, zoomSnap: 0, minZoom: 8, maxZoom: 19, maxBounds: ISRAEL, maxBoundsViscosity: 0.8 })
-  .setView(view?.c ?? TEL_AVIV, view?.z ?? 15);
+  .setView(view?.c ?? TEL_AVIV, view?.z ?? 16);
 map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
 
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -123,10 +136,54 @@ function hideSplash() {
 }
 base.getMaplibreMap().once('load', hideSplash);
 setTimeout(hideSplash, 4000);
-dark.addEventListener('change', () => { base.getMaplibreMap().setStyle(styleUrl()); syncThemeColor(); if (trip) drawTrip(false); });
+dark.addEventListener('change', () => {
+  base.getMaplibreMap().setStyle(styleUrl());
+  syncThemeColor();
+  stops.forEach((m) => m.setStyle(stopStyle(m.stop)));
+  if (trip) drawTrip(false);
+});
 
+const stopLayer = L.layerGroup();
+const labelLayer = L.layerGroup().addTo(map);
+const routeLayer = L.layerGroup().addTo(map);
 const tripLayer = L.layerGroup().addTo(map);
 const busLayer = L.layerGroup().addTo(map);
+let optLabels = []; // labels of the route options on the map, the chosen one first
+
+// Built-in data, made by tools/build_data.py. The phone keeps a copy, so the stops show at once.
+let allStops = [];    // rows of data/stops.json, see stopInfo() in lib.js
+let landmarks = [];   // [lat, lon, kind, rank, name, english name]
+let stopsFailed = false;
+const DATA_CACHE = 'babus-data-1'; // change the number when the shape of a data file changes
+const DAY_MS = 86_400_000;
+
+/**
+ * Give a data file to `use`. The copy that the phone keeps comes first, at once.
+ * Then the site is asked for a newer file, at most once a day.
+ */
+async function loadData(file, use) {
+  const cache = await globalThis.caches?.open(DATA_CACHE).catch(() => null);
+  let saved = await cache?.match(file);
+  try { if (saved) use(await saved.json()); } catch { saved = null; }
+  const checked = `babus.checked.${file}`;
+  if (saved && Date.now() - (store.get(checked) ?? 0) < DAY_MS) return;
+  const res = await fetch(file, { cache: 'no-cache' }); // the site says if the file changed, and sends it only then
+  if (!res.ok) throw new Error(`${file}: HTTP ${res.status}`);
+  const stamp = (r) => r.headers.get('etag') ?? r.headers.get('last-modified');
+  if (!saved || stamp(res) !== stamp(saved)) {
+    cache?.put(file, res.clone()).catch(() => {});
+    use(await res.json());
+  }
+  store.set(checked, Date.now());
+}
+
+/** A landmark on the map: a small icon with its name, drawn like a label of the map itself. */
+function landmarkMarker(m) {
+  const el = h('div', { class: 'mark-pin' }, icon(m[2], 'small'), h('span', { dir: 'auto', text: m[4] }));
+  return L.marker([m[0], m[1]], { icon: L.divIcon({ className: 'lbl-wrap', html: el, iconSize: [0, 0] }), interactive: false, keyboard: false, zIndexOffset: -200 });
+}
+const landmarkChips = (marks) => h('div', { class: 'passes' }, h('span', { class: 'passes-k', text: 'Passes' }),
+  marks.map((m) => h('span', { class: 'mark', title: KIND_NAME[m[2]] }, icon(m[2], 'small'), bdi(m[4]))));
 
 // Markers glide to new positions, except while Leaflet runs its own zoom animation.
 mapEl.classList.add('glide');
@@ -154,7 +211,7 @@ function onPosition(pos) {
     meMarker.setLatLng([lat, lon]);
     meRing.setLatLng([lat, lon]).setRadius(radius);
   }
-  if (first && !userMoved && !trip && ISRAEL.contains([lat, lon])) map.setView([lat, lon], Math.max(map.getZoom(), 16));
+  if (first && !userMoved && !trip && !stop && ISRAEL.contains([lat, lon])) map.setView([lat, lon], Math.max(map.getZoom(), 16));
 }
 
 const GEO = { enableHighAccuracy: true, maximumAge: 10_000, timeout: 30_000 };
@@ -166,14 +223,14 @@ $('locate').addEventListener('click', () => {
   if (!('geolocation' in navigator)) return flash('This browser has no location service');
   navigator.geolocation.getCurrentPosition(
     (pos) => { onPosition(pos); go(); },
-    () => { haptic('warning'); flash('Location is off. Allow it in the browser settings.'); },
+    () => { haptic('warning'); flash('Location is off. Turn it on in the settings.'); },
     GEO,
   );
 });
 
 // ---------- status pill ----------
 const statusEl = $('status');
-let lastStatus = ['busy', 'Finding buses…'];
+let lastStatus = ['busy', 'Finding stops…'];
 let flashTimer = 0;
 function setStatus(kind, text) {
   lastStatus = [kind, text];
@@ -187,23 +244,196 @@ function flash(text) {
   $('status-text').textContent = text;
   flashTimer = setTimeout(() => { flashTimer = 0; setStatus(...lastStatus); }, 4000);
 }
-statusEl.addEventListener('click', () => showSheet('about'));
+statusEl.addEventListener('click', () => {
+  // Zoomed out with nothing open, the pill is the way back to the stops.
+  if (!trip && !stop && !lines.length && map.getZoom() < STOP_ZOOM) return map.flyTo(me ? [me.lat, me.lon] : map.getCenter(), 16, { duration: 0.6 });
+  showSheet('about');
+});
+
+// ---------- stops ----------
+const stops = new Map();    // stop id -> Leaflet marker
+// Stops are dots on a canvas. The tolerance makes a small dot easy to hit with a finger.
+const stopCanvas = L.canvas({ padding: 0.3, tolerance: 12 });
+const stopRadius = () => (map.getZoom() >= 17 ? 6.5 : map.getZoom() >= 16 ? 5.5 : 4);
+const stopStyle = (s) => ({
+  renderer: stopCanvas, radius: stopRadius(), weight: 2.5, bubblingMouseEvents: false,
+  color: modeColor(s.mode), fillColor: css('--solid'), fillOpacity: 1,
+});
+
+function addStop(row) {
+  const info = stopInfo(row);
+  if (stops.has(info.id)) return;
+  const m = L.circleMarker([info.lat, info.lon], stopStyle(info));
+  m.stop = info;
+  // Dots can overlap, so the tap goes to the stop nearest to the finger.
+  m.on('click', (e) => selectStop(nearestStop(e.latlng) ?? info));
+  stops.set(info.id, m.addTo(stopLayer));
+}
+
+function nearestStop(latlng) {
+  const at = { lat: latlng.lat, lon: latlng.lng };
+  let best = null;
+  let bestD = Infinity;
+  for (const m of stops.values()) {
+    const d = metres(at, m.stop);
+    if (d < bestD) { bestD = d; best = m.stop; }
+  }
+  return best;
+}
+
+let stopsArea = null;     // area whose stops are on the map
+/** Show the stops of the visible area. They hide when zoomed out and while a trip is open. */
+function syncStops() {
+  const show = !trip && map.getZoom() >= STOP_ZOOM;
+  if (show) stopLayer.addTo(map); else stopLayer.remove();
+  if (show && allStops.length && !stopsArea?.contains(map.getBounds())) {
+    stopsArea = map.getBounds().pad(0.3);
+    stopsIn(allStops, { south: stopsArea.getSouth(), west: stopsArea.getWest(), north: stopsArea.getNorth(), east: stopsArea.getEast() }).forEach(addStop);
+  }
+  syncLabels();
+  if (fetchOk) describe();
+}
+map.on('zoomend', () => { const r = stopRadius(); stops.forEach((m) => m.setRadius(r)); });
+
+/** Small labels with the busiest lines of each stop. A label that has no free room is left out. */
+function syncLabels() {
+  labelLayer.clearLayers();
+  if (!map.hasLayer(stopLayer) || map.getZoom() < LABEL_ZOOM) return;
+  const view = map.getBounds();
+  const items = [];
+  // The open stop has a large pin. Its own label and the labels right next to it would sit under that pin.
+  const pin = stop && map.latLngToContainerPoint([stop.lat, stop.lon]);
+  for (const m of stops.values()) {
+    const { count, top } = m.stop;
+    if (!count || !view.contains(m.getLatLng())) continue;
+    const tokens = [...top.slice(0, 3), ...(count > 3 ? [`+${count - 3}`] : [])];
+    const at = map.latLngToContainerPoint(m.getLatLng());
+    if (pin && at.distanceTo(pin) < 44) continue;
+    items.push({ stop: m.stop, count, tokens, x: at.x, y: at.y, w: 12 + 6.6 * tokens.join('').length + 5 * (tokens.length - 1) });
+  }
+  // Stops with the most lines choose first, so they keep their label when space is short.
+  items.sort((a, b) => b.count - a.count);
+  placeLabels(items).forEach((side, i) => {
+    if (!side) return;
+    const { stop: s, count, tokens } = items[i];
+    const el = h('div', { class: `stop-lbl ${side}` }, tokens.map((t, n) => h(n === 0 ? 'b' : count > 3 && n === tokens.length - 1 ? 'i' : 'span', { text: t })));
+    L.marker([s.lat, s.lon], { icon: L.divIcon({ className: 'lbl-wrap', html: el, iconSize: [0, 0] }), keyboard: false })
+      .on('click', () => selectStop(s)).addTo(labelLayer);
+  });
+}
+
+const stopPin = L.marker([0, 0], {
+  icon: L.divIcon({ className: 'pin-wrap', html: `<div class="stop-pin">${ICONS.bus}</div>`, iconSize: [0, 0] }),
+  interactive: false, keyboard: false, zIndexOffset: 500,
+});
+
+function selectStop(info) {
+  haptic('select');
+  showResults(null);
+  if (!stop) zoomBefore = map.getZoom();
+  stop = { ...info, times: null, board: [], open: null, error: null };
+  selectedBus = null;
+  resetLive();
+  routeLayer.clearLayers();
+  stopPin.setLatLng([info.lat, info.lon]).addTo(map);
+  showSheet('stop');
+  setStatus('busy', 'Finding the buses of this stop…');
+  // Zoom in so the stops on the two sides of a street are easy to tell apart, and keep the stop clear of the panel.
+  const z = Math.max(map.getZoom(), 17);
+  const shift = wide.matches ? [-200, 0] : [0, map.getSize().y * 0.2];
+  map.flyTo(map.unproject(map.project([info.lat, info.lon], z).add(shift), z), z, { duration: 0.5 });
+  render();
+  refresh();
+}
+
+let zoomBefore = 16;   // zoom of the map before a stop opened
+function clearStop() {
+  // A line route can leave the map far out, where no stop shows. Go back to this stop, as close as before.
+  if (stop && map.getZoom() < STOP_ZOOM) map.flyTo([stop.lat, stop.lon], Math.max(zoomBefore, 16), { duration: 0.5 });
+  stop = null;
+  selectedBus = null;
+  stopPin.remove();
+  routeLayer.clearLayers();
+  resetLive();
+  sheetMode = null;
+  sheet.hidden = true;
+  syncSheetHeight();
+  render();
+  refresh();
+}
 
 // ---------- live buses ----------
-async function fetchBuses(now) {
-  const legs = tripBusLegs();
-  // One route is a small query, so trip mode looks further back and keeps a bus that reports late.
-  const { from, to } = strideWindow(now, legs.length ? 12 : 6);
-  const win = { recorded_at_time_from: from, recorded_at_time_to: to, order_by: 'recorded_at_time desc' };
-  if (legs.length) {
-    // Trip mode: every bus on the routes of the trip, anywhere in the country.
-    const refs = [...new Set(legs.map((l) => lineRefOf(l.routeId)))];
-    const lists = await Promise.all(refs.map((ref) => getJSON(STRIDE, '/siri_vehicle_locations/list', { ...win, limit: 1000, siri_routes__line_ref: ref })));
-    return lists.flat();
+/** What the map follows now: the buses of the chosen trip option, of the open stop, or of the tracked lines. */
+function liveMode() {
+  if (tripBusLegs().length) return 'trip';
+  if (trip) return null;
+  return stop ? 'stop' : lines.length ? 'lines' : null;
+}
+
+/** Forget the buses of the screen before, so the next one starts at "checking" and not with old data. */
+function resetLive() {
+  buses = [];
+  tracks = new Map();
+  fetchOk = false;
+}
+
+const liveWindow = (now, minutes) => {
+  const { from, to } = strideWindow(now, minutes);
+  return { recorded_at_time_from: from, recorded_at_time_to: to, order_by: 'recorded_at_time desc' };
+};
+
+/** Every bus on the routes of the chosen trip option, anywhere in the country. */
+async function fetchTripBuses(now) {
+  // One route is a small query, so this looks further back and keeps a bus that reports late.
+  const refs = [...new Set(tripBusLegs().map((l) => lineRefOf(l.routeId)))];
+  // The trip plan knows the line numbers, so each bus shows its number even if Open Bus has no name for the route.
+  for (const l of tripBusLegs()) {
+    const ref = lineRefOf(l.routeId);
+    if (!routes.has(ref)) routes.set(ref, { name: l.routeShortName ?? '', dest: (l.headsign ?? '').replace('_', ', '), agency: l.agencyName ?? '', train: false });
   }
+  const lists = await Promise.all(refs.map((ref) => getJSON(STRIDE, '/siri_vehicle_locations/list', { ...liveWindow(now, 12), limit: 1000, siri_routes__line_ref: ref })));
+  return lists.flat();
+}
+
+/** The timetable of the open stop, then every bus on the lines that call there. */
+async function fetchStopBuses(now) {
+  const my = stop;
+  try {
+    // The list starts in the past, so a late bus is still in it.
+    // ponytail: 100 departures. At the largest terminals that is under an hour; page with nextPageCursor if needed.
+    const data = await getJSON(TRANSITOUS, '/v5/stoptimes', { stopId: my.id, n: 100, exactRadius: true, time: new Date(now - OVERDUE_MIN * 60_000).toISOString() });
+    // Without this, the stop with the same name across the street comes along. Its buses go the other way.
+    my.times = (data.stopTimes ?? []).filter((t) => !t.place?.stopId || t.place.stopId === my.id);
+    my.error = null;
+  } catch (err) {
+    console.warn('Stop times failed', err);
+    if (!my.times) my.error = 'The timetable is not answering.';
+  }
+  if (stop !== my) return [];
+  render(); // the timetable shows before the live positions arrive
+  const deps = (my.times ?? []).map(departureOf).filter(isBusLeg);
+  for (const d of deps) {
+    const ref = lineRefOf(d.routeId);
+    if (!routes.has(ref)) routes.set(ref, { name: d.routeShortName ?? '', dest: d.headsign.replace('_', ', '), agency: d.agencyName, train: false });
+  }
+  // Stride filters several lines in one query only by its own route ids, so look those up once.
+  const refs = [...new Set(deps.map((d) => lineRefOf(d.routeId)))];
+  const unknown = refs.filter((r) => !siriIds.has(r));
+  if (unknown.length) {
+    const found = await getJSON(STRIDE, '/siri_routes/list', { line_refs: unknown.join(','), limit: 1000 });
+    for (const r of unknown) siriIds.set(r, []);
+    for (const f of found) siriIds.get(f.line_ref)?.push(f.id);
+  }
+  const ids = refs.flatMap((r) => siriIds.get(r));
+  if (!ids.length) return [];
+  return getJSON(STRIDE, '/siri_vehicle_locations/list', { ...liveWindow(now, 10), limit: 10000, siri_routes__ids: ids.join(',') });
+}
+
+/** Every bus in the visible area. The tracked lines are picked out of it afterwards. */
+function fetchAreaBuses(now) {
   const b = map.getBounds().pad(0.1);
   return getJSON(STRIDE, '/siri_vehicle_locations/list', {
-    ...win, limit: 10000,
+    ...liveWindow(now, 6), limit: 10000,
     lat__greater_or_equal: b.getSouth().toFixed(4), lat__lower_or_equal: b.getNorth().toFixed(4),
     lon__greater_or_equal: b.getWest().toFixed(4), lon__lower_or_equal: b.getEast().toFixed(4),
   });
@@ -229,28 +459,51 @@ async function ensureRoutes(rows) {
   }));
 }
 
+const trackKey = (row) => `${row.siri_ride__vehicle_ref}|${row.siri_ride__id}`;
+
+/** The buses to draw. Everything that does not belong to the open trip, stop or tracked line stays off the map. */
 function visibleBuses() {
-  const legs = tripBusLegs();
-  if (legs.length) {
-    // Also hides other lines at once while the first trip query is still on its way.
-    const refs = new Set(legs.map((l) => lineRefOf(l.routeId)));
+  const mode = liveMode();
+  if (mode === 'trip') {
+    const refs = new Set(tripBusLegs().map((l) => lineRefOf(l.routeId)));
     return buses.filter((b) => refs.has(b.siri_route__line_ref));
   }
-  if (!lines.length) return buses;
-  const want = new Set(lines);
-  return buses.filter((b) => want.has(routes.get(b.siri_route__line_ref)?.name));
+  if (mode === 'stop') {
+    // Only the buses that are on their way to this stop.
+    const deps = stop.board.flatMap((r) => r.deps);
+    return buses.filter((b) => deps.some((d) => isSameRide(b, d)));
+  }
+  if (mode === 'lines') {
+    const want = new Set(lines);
+    return buses.filter((b) => want.has(routes.get(b.siri_route__line_ref)?.name));
+  }
+  return [];
 }
 
 function describe() {
+  const mode = liveMode();
+  if (trip && !mode) {
+    if (trip.error) return setStatus('err', 'The trip planner is not answering');
+    if (!trip.itins) return setStatus('busy', 'Finding routes…');
+    return setStatus('idle', trip.itins.length ? 'This option has no bus to follow' : 'No route found');
+  }
+  if (!mode) {
+    if (map.getZoom() < STOP_ZOOM) return setStatus('idle', 'Tap here to zoom in to the stops');
+    if (!allStops.length) return stopsFailed ? setStatus('err', 'The stops did not load. Close the app and open it again.') : setStatus('busy', 'Finding stops…');
+    return setStatus('idle', 'Tap a stop to see its buses');
+  }
+  if (mode === 'stop' && stop.error) return setStatus('err', 'The timetable is not answering');
   const shown = visibleBuses();
   if (!shown.length) {
-    const what = tripBusLegs().length ? 'No buses reporting on this route'
-      : lines.length ? `No ${lines.join(', ')} buses in view` : 'No buses reporting here now';
-    return setStatus('idle', what);
+    return setStatus('idle', {
+      trip: 'No bus is reporting on these lines yet', stop: 'No bus is reporting for this stop yet', lines: `No line ${lines.join(', ')} buses in view`,
+    }[mode]);
   }
   const newest = Math.min(...shown.map((b) => Date.now() - Date.parse(b.recorded_at_time))) / 1000;
   const count = `${shown.length} ${shown.length === 1 ? 'bus' : 'buses'}`;
-  setStatus(newest > 300 ? 'warn' : 'ok', `${count} · positions ~${Math.max(1, Math.round(newest / 60))} min old`);
+  const age = `~${Math.max(1, Math.round(newest / 60))} min old`;
+  // In a trip the map shows every bus on the lines of the chosen option, not only the one of the trip.
+  setStatus(newest > 300 ? 'warn' : 'ok', mode === 'trip' ? `${count} on ${tripBusLegs().length === 1 ? 'this line' : 'these lines'} · ${age}` : `${count}${mode === 'stop' ? ' on the way' : ''} · positions ${age}`);
 }
 
 let timer = 0;
@@ -258,18 +511,30 @@ let ticket = 0;
 async function refresh(auto = false) {
   clearTimeout(timer);
   const my = ++ticket;
+  const mode = liveMode();
+  syncStops();
   try {
-    if (!tripBusLegs().length && map.getZoom() < (lines.length ? MIN_ZOOM_FILTERED : MIN_ZOOM)) {
-      buses = [];
-      fetchOk = false;
-      setStatus('idle', 'Zoom in to see live buses');
+    if (!mode) {
+      resetLive();
+      fetchOk = true; // nothing to fetch, so nothing is pending
+    } else if (mode === 'lines' && map.getZoom() < MIN_ZOOM_FILTERED) {
+      resetLive();
+      setStatus('idle', `Zoom in to see line ${lines.join(', ')}`);
     } else {
       const now = Date.now();
-      const rows = latestPerVehicle(await (auto ? fetchBuses(now) : busy(fetchBuses(now))), now);
+      const load = { trip: fetchTripBuses, stop: fetchStopBuses, lines: fetchAreaBuses }[mode](now);
+      const raw = await (auto ? load : busy(load));
       if (my !== ticket) return;
+      const rows = latestPerVehicle(raw, now);
       await ensureRoutes(rows);
       if (my !== ticket) return;
       buses = rows;
+      tracks = new Map();
+      for (const r of raw) {
+        if (r.lat == null) continue;
+        if (!tracks.has(trackKey(r))) tracks.set(trackKey(r), []);
+        tracks.get(trackKey(r)).push({ lat: r.lat, lon: r.lon, t: Date.parse(r.recorded_at_time) });
+      }
       fetchOk = true;
     }
     render();
@@ -280,13 +545,21 @@ async function refresh(auto = false) {
     setStatus('err', navigator.onLine === false ? 'You are offline' : 'Live data is not answering. Trying again…');
     updateLive();
   } finally {
-    if (my === ticket && !document.hidden) timer = setTimeout(() => refresh(true), REFRESH_MS);
+    if (my === ticket && !document.hidden && mode) timer = setTimeout(() => refresh(true), REFRESH_MS);
   }
 }
 
 const markers = new Map(); // vehicle ref -> Leaflet marker
 function render() {
   const now = Date.now();
+  if (stop) {
+    // A late bus stays on the board until it is seen moving away from the stop.
+    const coming = (dep) => {
+      const bus = buses.find((b) => isSameRide(b, dep));
+      return !!bus && !hasPassed(tracks.get(trackKey(bus)) ?? [], stop);
+    };
+    stop.board = stop.times ? stopBoard(stop.times, now, coming) : [];
+  }
   const legs = tripBusLegs();
   const keep = new Set();
   for (const b of visibleBuses()) {
@@ -322,8 +595,9 @@ function render() {
     if (!keep.has(id)) { m.remove(); markers.delete(id); }
   }
   if (fetchOk) describe();
-  if (sheetMode === 'bus') renderSheet();
+  if (sheetMode === 'bus' || sheetMode === 'stop') renderSheet();
   updateLive();
+  untangleLabels();
 }
 
 function selectBus(id) {
@@ -343,7 +617,7 @@ function focusBus(bus) {
 const sheet = $('sheet');
 const sheetBody = $('sheet-body');
 let ageEl = null;   // text node of the bus card that shows the position age
-let liveEls = [];   // [{ leg, el, text, btn }] for the bus legs of the open trip
+let liveEls = [];   // [{ leg, el, text, btn, near }] for the bus legs of the open trip or the lines of the open stop
 
 function syncSheetHeight() {
   const px = sheet.hidden || wide.matches ? 0 : sheet.getBoundingClientRect().height;
@@ -366,22 +640,25 @@ function showSheet(mode) {
 function closeSheet() {
   const was = sheetMode;
   if (was === 'trip') return clearTrip();
+  if (was === 'stop') return clearStop();
   sheetMode = null;
   if (was === 'bus') { selectedBus = null; render(); }
   if (trip) return showSheet('trip');
+  if (stop) return showSheet('stop');
   sheet.hidden = true;
   syncSheetHeight();
 }
 $('sheet-close').addEventListener('click', closeSheet);
 $('sheet-grab').addEventListener('click', () => {
   sheet.classList.toggle('peek');
-  if (sheetMode === 'trip') setTimeout(fitTrip, 320);
+  // The map fits again when the panel is at its new height.
+  setTimeout(() => (sheetMode === 'trip' ? fitTrip() : sheetMode === 'stop' && drawRoute(true)), 320);
 });
 
 function renderSheet() {
   ageEl = null;
   liveEls = [];
-  const build = { bus: busCard, trip: tripList, about: aboutCard }[sheetMode];
+  const build = { bus: busCard, trip: tripList, stop: stopCard, about: aboutCard }[sheetMode];
   sheetBody.replaceChildren(...[build()].flat(Infinity).filter(Boolean));
   updateLive();
 }
@@ -411,25 +688,138 @@ function busCard() {
       h('div', null, h('div', { class: 'k', text: 'Speed' }), h('div', { class: 'v', text: speed })),
       h('div', null, h('div', { class: 'k', text: 'Route started' }), h('div', { class: 'v', text: hm(b.siri_ride__scheduled_start_time) })),
     ),
-    !trip && r.name && h('button', {
+    trip && !mine && h('p', { class: 'fine', text: `A different bus of line ${r.name || 'this route'}. It is not the bus of your trip.` }),
+    !trip && !stop && r.name && h('button', {
       class: `btn${only ? ' quiet' : ''}`, type: 'button',
-      text: only ? 'Show all lines' : `Show only line ${r.name}`,
-      onclick: () => setLines(only ? [] : [r.name]),
+      text: only ? `Stop tracking line ${r.name}` : `Track line ${r.name}`,
+      onclick: () => { setLines(only ? [] : [r.name]); if (only) closeSheet(); },
     }),
   ];
 }
 
+// ---------- stop panel ----------
+function dueText(dep, now) {
+  if (dep.late) return `Late · ${hm(dep.time)}`;
+  const mins = Math.round((dep.time - now) / 60_000);
+  return mins <= 0 ? 'Now' : mins < 60 ? `${mins} min` : hm(dep.time);
+}
+
+function stopCard() {
+  $('sheet-title').textContent = stop.name;
+  if (stop.error) {
+    return [
+      h('p', { class: 'note', text: stop.error }),
+      h('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => refresh() }),
+    ];
+  }
+  if (!stop.times) return [1, 2, 3, 4].map(() => h('div', { class: 'skel short' }));
+  if (!stop.board.length) return h('p', { class: 'note', text: 'No more departures from this stop for now.' });
+  const now = Date.now();
+  const more = (stop.count ?? 0) - new Set(stop.board.map((row) => lineLabel(row.deps[0]))).size;
+  return [
+    h('p', { class: 'note', text: `${stop.code ? `Stop ${stop.code} · ` : ''}Lines that leave from here` }),
+    stop.board.slice(0, 16).map((row) => depRow(row, now)),
+    more > 0 && h('p', { class: 'fine', text: `${more} more ${more === 1 ? 'line uses' : 'lines use'} this stop. ${more === 1 ? 'It has' : 'They have'} no departure soon.` }),
+    h('p', { class: 'fine', text: 'Times are from the timetable. A green line means the bus reports its position: tap Show to see it on the map.' }),
+  ];
+}
+
+function depRow(row, now) {
+  const [first, ...later] = row.deps;
+  const then = later.slice(0, 2).map((d) => dueText(d, now)).join(', ');
+  // A headsign is "city_place". The place says more, so it goes first.
+  const [city, place] = first.headsign.split('_');
+  const open = stop.open?.key === row.key ? stop.open : null;
+  return h('div', { class: `dep${open ? ' open' : ''}` },
+    h('button', { class: 'dep-top', type: 'button', 'aria-expanded': String(!!open), 'aria-label': `Line ${lineLabel(first)} to ${place || city}. Show its route.`, onclick: () => toggleRoute(row) },
+      badge(first),
+      h('span', { class: 'dep-to' },
+        h('span', { dir: 'auto', text: place || city }),
+        place && h('small', { dir: 'auto', text: city })),
+      h('span', { class: 'dep-when' },
+        h('span', { class: `dep-due${first.late ? ' late' : ''}`, text: dueText(first, now) }),
+        then && h('span', { class: 'dep-then', text: `then ${then}` })),
+      icon('chevron', 'dep-more')),
+    isBusLeg(first) && liveLine(first, stop),
+    open && routeInfo(open));
+}
+
+/** What a line does after this stop: the places it passes and where it ends. */
+function routeInfo(open) {
+  if (open.error) return h('div', { class: 'route-info' }, h('span', { class: 'route-sub', text: open.error }));
+  if (!open.route) return h('div', { class: 'route-info row' }, h('span', { class: 'spin' }), h('span', { class: 'route-sub', text: 'Loading the route…' }));
+  const { marks, stopsLeft, end, arrive } = open.route;
+  const count = stopsLeft == null ? '' : `${stopsLeft} ${stopsLeft === 1 ? 'stop' : 'stops'} from here · `;
+  return h('div', { class: 'route-info' },
+    marks.length > 0 && landmarkChips(marks),
+    h('div', { class: 'route-sub' }, `${count}ends ${hm(arrive)} at `, bdi(end.name)),
+    wide.matches
+      ? h('div', { class: 'route-sub', text: 'The line is on the map now.' })
+      : h('button', { class: 'route-go', type: 'button', text: 'Show the line on the map', onclick: () => { sheet.classList.add('peek'); setTimeout(() => drawRoute(true), 320); } }));
+}
+
+/** Open or close the route of one line of the stop board. The route is drawn from this stop to its end. */
+async function toggleRoute(row) {
+  const my = stop;
+  if (my.open?.key === row.key) {
+    my.open = null;
+    drawRoute(false);
+    return renderSheet();
+  }
+  const open = my.open = { key: row.key, route: null, error: null };
+  drawRoute(false);
+  renderSheet();
+  try {
+    const leg = (await busy(getJSON(TRANSITOUS, '/v5/trip', { tripId: row.deps[0].tripId }))).legs[0];
+    const pts = decodePolyline(leg.legGeometry.points, leg.legGeometry.precision);
+    // Keep the part after this stop: from the point of the line that is nearest to it.
+    let from = 0;
+    let best = Infinity;
+    pts.forEach((p, i) => { const d = metres({ lat: p[0], lon: p[1] }, my); if (d < best) { best = d; from = i; } });
+    const calls = [leg.from, ...(leg.intermediateStops ?? []), leg.to];
+    const here = calls.findIndex((c) => c.stopId === my.id);
+    const rest = pts.slice(from);
+    open.route = {
+      pts: rest, color: modeColor(leg.mode), end: leg.to, arrive: leg.to.scheduledArrival ?? leg.endTime,
+      stopsLeft: here < 0 ? null : calls.length - 1 - here,
+      marks: landmarksAlong(rest, landmarks, { max: 6 }),
+    };
+  } catch (err) {
+    console.warn('Route failed', err);
+    open.error = 'The route is not answering. Try again.';
+  }
+  if (stop !== my || my.open !== open) return;
+  renderSheet(); // first, so the map fit below knows the height of the panel
+  drawRoute(true);
+}
+
+function drawRoute(fit) {
+  routeLayer.clearLayers();
+  const route = stop?.open?.route;
+  if (!route || route.pts.length < 2) return;
+  L.polyline(route.pts, { color: css('--ring'), weight: 10, opacity: 0.9, interactive: false }).addTo(routeLayer);
+  L.polyline(route.pts, { color: route.color, weight: 6, interactive: false }).addTo(routeLayer);
+  L.circleMarker(route.pts.at(-1), { radius: 6, color: route.color, weight: 3.5, fillColor: css('--solid'), fillOpacity: 1, interactive: false }).addTo(routeLayer);
+  route.marks.forEach((m) => landmarkMarker(m).addTo(routeLayer));
+  untangleLabels();
+  if (fit) fitTo(L.latLngBounds(route.pts));
+}
+
 function aboutCard() {
-  $('sheet-title').textContent = 'About the data';
+  $('sheet-title').textContent = 'About Babus';
   const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener', text });
   return h('div', { class: 'about' },
     h('div', { class: 'brand' }, h('img', { src: 'icon.svg', alt: '', width: 44, height: 44 }), 'Babus'),
+    h('div', { class: 'p' }, h('div', { class: 'k', text: 'Reading the map' }),
+      'A ring is a stop: purple for buses, green for the light rail, red for trains. The numbers next to a stop are its lines, the busiest first. "+4" means 4 more lines. In a trip, a dashed line is a walk and a solid line is a ride. The bus of your trip has a ring around it.'),
     h('div', { class: 'p' }, h('div', { class: 'k', text: 'Live buses' }),
       'Positions come from the Ministry of Transport through ', link('https://open-bus-map-search.hasadna.org.il/', 'Open Bus'),
       ' by Hasadna. They arrive 2 to 4 minutes late. Each bus shows how old its position is.'),
-    h('div', { class: 'p' }, h('div', { class: 'k', text: 'Trips and search' }),
-      'Routes come from ', link('https://transitous.org/sources/', 'Transitous'),
+    h('div', { class: 'p' }, h('div', { class: 'k', text: 'Times and trips' }),
+      'Departure times, routes and search come from ', link('https://transitous.org/sources/', 'Transitous'),
       '. Times are from the timetable, not live.'),
+    h('div', { class: 'p' }, h('div', { class: 'k', text: 'Stops and landmarks' }),
+      'The stops and the line numbers next to them come from the Ministry of Transport timetable, busiest line first. Hospitals, stations, malls and other landmarks come from OpenStreetMap. Both lists are built into the app, so they show at once. The app looks for newer lists one time each day.'),
     h('div', { class: 'p' }, h('div', { class: 'k', text: 'Map' }),
       link('https://openfreemap.org', 'OpenFreeMap'), ', © ', link('https://www.openmaptiles.org', 'OpenMapTiles'), ', data from ', link('https://www.openstreetmap.org/copyright', 'OpenStreetMap'), ' contributors.'),
     h('p', { class: 'fine', text: 'Babus is a personal project. It has no ads and no tracking. Both data services are run by volunteers and can be down.' }),
@@ -444,7 +834,7 @@ function updateLive() {
     if (b) ageEl.textContent = `${formatAge((now - Date.parse(b.recorded_at_time)) / 1000)} ago`;
   }
   for (const entry of liveEls) {
-    const { leg, el, text, btn } = entry;
+    const { leg, el, text, btn, near } = entry;
     const s = fetchOk ? rideStatus(leg, buses, now) : { kind: 'wait' };
     if (entry.last && entry.last !== s.kind) {
       if (s.kind === 'live') haptic('success');
@@ -453,13 +843,15 @@ function updateLive() {
     entry.last = s.kind;
     el.dataset.k = s.kind;
     text.textContent = {
-      live: () => `Live. Seen ${formatAge(s.age)} ago.`,
+      live: () => `Live${near ? `, ${formatDistance(metres(s.bus, near))} away` : ''}. Seen ${formatAge(s.age)} ago.`,
       'not-started': () => `Starts its route at ${hm(s.start)}. No position yet.`,
       pending: () => 'Just started its route. Waiting for a position.',
       missing: () => 'No live position. This bus may not be running.',
       wait: () => 'Checking the live position…',
     }[s.kind]();
     btn.hidden = s.kind !== 'live';
+    // On a stop board, a bus that has not started matters only when it is due soon.
+    el.hidden = !!near && s.kind === 'not-started' && leg.time - now > 30 * 60_000;
     btn.onclick = s.bus ? () => { focusBus(s.bus); haptic('select'); } : null;
   }
 }
@@ -467,18 +859,28 @@ setInterval(updateLive, 1000);
 
 // ---------- line filter ----------
 const linesInput = $('lines');
+function showLines() {
+  $('lines-chip').classList.toggle('on', lines.length > 0);
+  $('lines-clear').hidden = !lines.length;
+}
 function setLines(next) {
   lines = next;
   store.set('babus.lines', lines.join(' '));
   if (document.activeElement !== linesInput) linesInput.value = lines.join(' ');
-  $('lines-chip').classList.toggle('on', lines.length > 0);
+  showLines();
+  resetLive(); // so the status waits for the new answer and does not say "no buses" too early
+  if (lines.length && !trip && !stop) setStatus('busy', `Finding line ${lines.join(', ')} buses…`);
   render();
   refresh();
 }
 linesInput.value = lines.join(' ');
-$('lines-chip').classList.toggle('on', lines.length > 0);
+showLines();
 linesInput.addEventListener('input', debounce(() => setLines(parseLines(linesInput.value)), 350));
 linesInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') linesInput.blur(); });
+// The box looks like a button until it has the focus. Then it says what to type.
+linesInput.addEventListener('focus', () => { linesInput.placeholder = 'Lines, e.g. 5 18'; });
+linesInput.addEventListener('blur', () => { linesInput.placeholder = 'Track a line'; });
+$('lines-clear').addEventListener('click', (e) => { e.preventDefault(); linesInput.value = ''; setLines([]); });
 
 // ---------- search ----------
 const q = $('q');
@@ -491,11 +893,20 @@ function showResults(list, note) {
   results.hidden = !list && !note;
   results.replaceChildren(...(note ? [h('li', { class: 'r-empty', text: note })] : found.map((m) => h('li', null,
     h('button', { type: 'button', onclick: () => planTo({ name: m.name, lat: m.lat, lon: m.lon }) },
-      h('span', { class: 'r-ic' }, icon(m.type === 'STOP' ? 'bus' : 'pin')),
+      h('span', { class: `r-ic${m.kind ? ' known' : ''}` }, icon(m.kind ?? (m.type === 'STOP' ? 'bus' : 'pin'))),
       h('span', { class: 'r-text', dir: /[\u0590-\u06FF]/.test(m.name) ? 'rtl' : 'ltr' },
         h('div', { class: 'r-title', text: m.name }),
-        h('div', { class: 'r-sub', text: placeSubtitle(m) })),
+        h('div', { class: 'r-sub', text: m.sub ?? placeSubtitle(m) })),
     )))));
+}
+
+/** Well-known places from the built-in list: by name, or the nearest of a kind ("hospital", "קניון"). */
+function localPlaces(text, c) {
+  const latin = /[a-z]/i.test(text);
+  return findLandmarks(text, landmarks, c, 3).map((m) => ({
+    name: latin && m[5] ? m[5] : m[4], lat: m[0], lon: m[1], kind: m[2],
+    sub: `${KIND_NAME[m[2]]} · ${formatDistance(metres(c, { lat: m[0], lon: m[1] }))} ${me ? 'away' : 'from the centre of the map'}`,
+  }));
 }
 
 const searchBusy = (on) => $('search').classList.toggle('busy', on);
@@ -506,20 +917,24 @@ const runSearch = debounce(async () => {
   searchBusy(true);
   // The search is biased to about 1 km around you. The exact position is not sent.
   const c = me ?? { lat: map.getCenter().lat, lon: map.getCenter().lng };
+  // The built-in places need no network, so they show at once.
+  const local = localPlaces(text, c);
+  if (local.length) showResults(local);
   try {
     const list = await getJSON(TRANSITOUS, '/v1/geocode', { text, place: `${c.lat.toFixed(2)},${c.lon.toFixed(2)}` });
     if (my !== searchSeq) return;
-    const inIsrael = list.filter((m) => !m.country || m.country === 'IL').slice(0, 7);
-    showResults(inIsrael, inIsrael.length ? null : 'No places found');
+    const known = new Set(local.map((m) => m.name));
+    const all = [...local, ...list.filter((m) => (!m.country || m.country === 'IL') && !known.has(m.name))].slice(0, 6);
+    showResults(all, all.length ? null : 'No places found');
   } catch (err) {
     console.warn('Search failed', err);
-    if (my === searchSeq) showResults(null, 'Search is not answering. Try again.');
+    if (my === searchSeq && !local.length) showResults(null, 'Search is not answering. Try again.');
   } finally {
     if (my === searchSeq) searchBusy(false);
   }
 }, 280);
 
-q.addEventListener('input', () => { $('q-clear').hidden = !q.value; runSearch(); });
+q.addEventListener('input', () => { $('q-clear').hidden = !q.value; searchBusy(q.value.trim().length >= 2); runSearch(); });
 $('search').addEventListener('submit', (e) => {
   e.preventDefault();
   if (found[0]) planTo({ name: found[0].name, lat: found[0].lat, lon: found[0].lon });
@@ -552,22 +967,35 @@ async function planTo(dest) {
   q.blur();
   $('q-clear').hidden = false;
   const from = me ?? { lat: map.getCenter().lat, lon: map.getCenter().lng };
-  const my = trip = { dest, from, fromIsMe: !!me, itins: null, sel: 0, error: null };
+  if (!trip) viewBefore = { c: map.getCenter(), z: stop ? Math.max(zoomBefore, 16) : map.getZoom() };
+  const my = trip = { dest, from, fromIsMe: !!me, itins: null, keys: [], tags: [], sel: 0, error: null };
+  stop = null;
+  stopPin.remove();
+  routeLayer.clearLayers();
   selectedBus = null;
   $('lines-chip').hidden = true;
   showSheet('trip');
   drawTrip(false);
+  refresh(); // clears the map: no stops and no buses while a trip is open
   try {
     const data = await busy(getJSON(TRANSITOUS, '/v5/plan', {
       fromPlace: `${from.lat.toFixed(6)},${from.lon.toFixed(6)}`,
       toPlace: `${dest.lat.toFixed(6)},${dest.lon.toFixed(6)}`,
-      numItineraries: 5, detailedTransfers: false,
+      numItineraries: 6, detailedTransfers: true, // true: a walk between two stops comes with its path and its distance
     }));
     if (trip !== my) return;
-    // Offer a walk of up to 30 minutes. A short walk goes first, a long one goes last.
+    // Offer a walk of up to 30 minutes too. The option that arrives first is on top, and it is the chosen one.
     const walk = (data.direct ?? []).find((d) => d.duration <= 1800);
-    const rides = data.itineraries ?? [];
-    trip.itins = !walk ? rides : walk.duration <= 720 ? [walk, ...rides] : [...rides, walk];
+    const itins = trip.itins = [...(walk ? [walk] : []), ...(data.itineraries ?? [])]
+      .sort((a, b) => Date.parse(a.endTime) - Date.parse(b.endTime) || a.duration - b.duration);
+    trip.keys = itins.map(routeKey);
+    // Small labels that help to choose: who arrives first, and who walks least (if that saves 2 minutes of walking or more).
+    const walks = itins.map((it) => tripParts(it).walk);
+    const least = walks.indexOf(Math.min(...walks));
+    trip.tags = itins.map((_, i) => [
+      itins.length > 1 && i === 0 && 'Arrives first',
+      i === least && walks[0] - walks[i] >= 120 && 'Least walking',
+    ].filter(Boolean));
   } catch (err) {
     if (trip !== my) return;
     console.warn('Plan failed', err);
@@ -580,19 +1008,27 @@ async function planTo(dest) {
   refresh();
 }
 
-function selectItin(i) {
+/** Choose one of the route options, from its card in the list or from its label or line on the map. */
+function selectItin(i, fromMap = false) {
   trip.sel = i;
   selectedBus = null;
+  resetLive();
   renderSheet();
   syncSheetHeight();
-  drawTrip(true);
+  drawTrip(false); // the map stays where it is if the option fits in it, so the options are easy to compare
   render();
   refresh();
+  if (fromMap) sheetBody.querySelector('.itin.sel')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
 
+let viewBefore = null;   // centre and zoom of the map before a trip opened
 function clearTrip() {
+  // The trip can leave the map far out. Go back to where the user was.
+  if (viewBefore) map.flyTo(viewBefore.c, viewBefore.z, { duration: 0.5 });
+  viewBefore = null;
   trip = null;
   selectedBus = null;
+  resetLive();
   tripLayer.clearLayers();
   q.value = '';
   $('q-clear').hidden = true;
@@ -605,44 +1041,139 @@ function clearTrip() {
 }
 
 let tripBounds = null;
+/** Draw every route option. The chosen one is in full colour, the others are faded and can be tapped. */
 function drawTrip(fit) {
   tripLayer.clearLayers();
   tripBounds = null;
+  optLabels = [];
   if (!trip) return;
   const { dest } = trip;
   L.marker([dest.lat, dest.lon], {
     icon: L.divIcon({ className: 'pin-wrap', html: `<div class="pin">${PIN}</div>`, iconSize: [0, 0] }),
     interactive: false, keyboard: false, zIndexOffset: 900,
   }).addTo(tripLayer);
-  const it = trip.itins?.[trip.sel];
-  if (!it) return;
-  const all = [];
-  for (const leg of it.legs) {
-    const pts = decodePolyline(leg.legGeometry.points, leg.legGeometry.precision);
-    all.push(...pts);
-    if (leg.mode === 'WALK') {
-      L.polyline(pts, { color: css('--walk'), weight: 5, dashArray: '1 10', lineCap: 'round', interactive: false }).addTo(tripLayer);
-      continue;
-    }
-    const color = modeColor(leg.mode);
-    L.polyline(pts, { color: css('--ring'), weight: 10, opacity: 0.9, interactive: false }).addTo(tripLayer);
-    L.polyline(pts, { color, weight: 6, interactive: false }).addTo(tripLayer);
-    for (const stop of [leg.from, leg.to]) {
-      L.circleMarker([stop.lat, stop.lon], { radius: 6, color, weight: 3.5, fillColor: css('--solid'), fillOpacity: 1, interactive: false }).addTo(tripLayer);
-    }
+  // Without a location, the trip starts at the centre of the map. A dot shows where that was.
+  if (!trip.fromIsMe) {
+    L.circleMarker([trip.from.lat, trip.from.lon], { radius: 5, color: css('--walk'), weight: 3, fillColor: css('--solid'), fillOpacity: 1, interactive: false }).addTo(tripLayer);
+    L.marker([trip.from.lat, trip.from.lon], { icon: L.divIcon({ className: 'lbl-wrap', html: '<div class="mark-pin start"><span>Start</span></div>', iconSize: [0, 0] }), interactive: false, keyboard: false, zIndexOffset: -200 }).addTo(tripLayer);
   }
-  if (all.length) tripBounds = L.latLngBounds(all).extend([dest.lat, dest.lon]);
-  if (fit) fitTrip();
+  const itins = trip.itins ?? [];
+  if (!itins.length) {
+    // No route to draw: show at least where the place is.
+    if (fit) map.flyTo([dest.lat, dest.lon], Math.max(map.getZoom(), 15), { duration: 0.7 });
+    return;
+  }
+  const paths = itins.map((it) => it.legs.map((leg) => ({ leg, pts: decodePolyline(leg.legGeometry.points, leg.legGeometry.precision) })));
+  // A later departure of the same route runs on the same streets, so each route is drawn once.
+  const shown = new Map(); // route key -> option drawn for it
+  itins.forEach((_, i) => { if (i === trip.sel || !shown.has(trip.keys[i])) shown.set(trip.keys[i], i); });
+  const order = [...shown.values()].sort((a, b) => (a === trip.sel) - (b === trip.sel)); // chosen one last, on top
+  for (const i of order) drawOption(paths[i], i);
+  const rideOf = (segs) => {
+    const ride = segs.filter((s) => s.leg.mode !== 'WALK').flatMap((s) => s.pts);
+    return ride.length ? ride : segs.flatMap((s) => s.pts);
+  };
+  labelSpots(order.map((i) => rideOf(paths[i]))).forEach((at, n) => at && optionLabel(order[n], at));
+  untangleLabels();
+  // The view frames the chosen option and the options that are about as fast. A long detour may run off the screen.
+  const quick = Math.min(...itins.map((it) => it.duration)) * 1.5;
+  const boundsOf = (list) => L.latLngBounds(list.flat().flatMap((s) => s.pts)).extend([dest.lat, dest.lon]);
+  tripBounds = boundsOf(paths.filter((_, i) => i === trip.sel || itins[i].duration <= quick));
+  if (fit || !inView(boundsOf([paths[trip.sel]]))) fitTrip();
 }
 
+function drawOption(segs, i) {
+  const sel = i === trip.sel;
+  const line = (pts, opts) => L.polyline(pts, { interactive: false, ...opts }).addTo(tripLayer);
+  for (const { leg, pts } of segs) {
+    const walk = leg.mode === 'WALK';
+    const color = walk ? css('--walk') : modeColor(leg.mode);
+    // Walking is a dashed line. A ride is a solid line.
+    const dash = walk ? { dashArray: sel ? '7 8' : '5 8', lineCap: 'butt' } : {};
+    if (!sel) { line(pts, { color, weight: walk ? 4 : 5, opacity: 0.42, ...dash }); continue; }
+    line(pts, { color: css('--ring'), weight: walk ? 9 : 10, opacity: 0.9 });
+    line(pts, { color, weight: walk ? 5 : 6, ...dash });
+    if (walk) continue;
+    landmarksAlong(pts, landmarks).forEach((m) => landmarkMarker(m).addTo(tripLayer));
+    for (const end of [leg.from, leg.to]) {
+      L.circleMarker([end.lat, end.lon], { radius: 6, color, weight: 3.5, fillColor: css('--solid'), fillOpacity: 1, interactive: false }).addTo(tripLayer);
+    }
+  }
+  // A wide invisible line makes a faded route easy to tap.
+  if (!sel) line(segs.flatMap((s) => s.pts), { opacity: 0, weight: 28, interactive: true, bubblingMouseEvents: false }).on('click', () => { haptic('tap'); selectItin(i, true); });
+}
+
+/** Label on the map for one route option: its lines, how long it takes, and its times. */
+function optionLabel(i, at) {
+  const it = trip.itins[i];
+  const sel = i === trip.sel;
+  const rides = it.legs.filter((l) => l.mode !== 'WALK');
+  const el = h('button', { class: `opt${sel ? ' sel' : ''}`, type: 'button', 'aria-pressed': String(sel) },
+    h('span', { class: 'opt-top' },
+      rides.length ? h('b', null, rides.map((l, n) => [n > 0 && ' › ', bdi(lineLabel(l))])) : icon('walk', 'small'),
+      formatDuration(clockSpan(it.startTime, it.endTime))),
+    h('span', { class: 'opt-sub', text: `${hm(it.startTime)} – ${hm(it.endTime)}` }));
+  L.marker(at, { icon: L.divIcon({ className: 'opt-wrap', html: el, iconSize: [0, 0] }), keyboard: false, zIndexOffset: sel ? 1400 : 1200 })
+    .on('click', () => selectItin(i, true)).addTo(tripLayer);
+  optLabels[sel ? 'unshift' : 'push'](el); // the chosen option gets the first pick of a place
+}
+
+/** Each label takes the first place near its line that covers nothing. Runs again when the map or the buses move. */
+const LABEL_SPOTS = ['', 'below', 'to-right', 'to-left', 'below to-right', 'below to-left'];
+function untangleLabels() {
+  // Labels also keep clear of the destination pin, the buses, and the controls over the map.
+  // A bus glides to its place, so its box comes from the map.
+  const taken = [...document.querySelectorAll('.pin, .stop-pin, #search, #status, #locate, #sheet:not([hidden])')].map((el) => el.getBoundingClientRect());
+  const box = map.getContainer().getBoundingClientRect();
+  for (const m of markers.values()) {
+    const p = map.latLngToContainerPoint(m.getLatLng());
+    taken.push({ left: box.left + p.x - 20, right: box.left + p.x + 20, top: box.top + p.y - 20, bottom: box.top + p.y + 20 });
+  }
+  const free = (el) => {
+    const a = el.getBoundingClientRect();
+    if (a.left < box.left + 6 || a.right > box.right - 6) return false; // cut off by the edge of the screen
+    return !taken.some((b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top);
+  };
+  for (const el of optLabels) {
+    const sel = el.classList.contains('sel');
+    el.hidden = false;
+    const placed = LABEL_SPOTS.some((spot) => { el.className = `opt${sel ? ' sel' : ''} ${spot}`; return free(el); });
+    // A label with no free place hides until the next zoom. Its line and its card still choose the option.
+    if (!placed) { el.className = `opt${sel ? ' sel' : ''}`; el.hidden = !sel; }
+    if (!el.hidden) taken.push(el.getBoundingClientRect());
+  }
+  // A landmark name shows only where it covers nothing.
+  for (const el of document.querySelectorAll('.mark-pin')) {
+    el.hidden = false;
+    el.hidden = !free(el);
+    if (!el.hidden) taken.push(el.getBoundingClientRect());
+  }
+}
+map.on('zoomend moveend', untangleLabels);
+
 function fitTrip() {
-  if (!tripBounds || !trip) return;
+  if (tripBounds && trip) fitTo(tripBounds);
+}
+
+/** The part of the map that the panel and the search box leave free, as Leaflet paddings. */
+function freePart() {
   const size = map.getSize();
   const sheetPx = sheet.hidden ? 0 : sheet.getBoundingClientRect().height;
-  const pad = wide.matches
-    ? { paddingTopLeft: [Math.min(430, size.x * 0.5), 40], paddingBottomRight: [40, 60] }
-    : { paddingTopLeft: [36, 96], paddingBottomRight: [36, Math.min(sheetPx + 24, size.y * 0.6)] };
-  map.flyToBounds(tripBounds, { ...pad, maxZoom: 16, duration: 0.7 });
+  return wide.matches
+    ? { paddingTopLeft: [Math.min(430, size.x * 0.5), 40], paddingBottomRight: [40, 96] }
+    // Top: the search box, and the "Track a line" box when it shows. Bottom: the panel, and the status pill above it (84).
+    : { paddingTopLeft: [36, $('lines-chip').hidden ? 96 : 144], paddingBottomRight: [36, Math.min(sheetPx + 84, size.y * 0.66)] };
+}
+
+function fitTo(bounds) {
+  map.flyToBounds(bounds, { ...freePart(), maxZoom: 16, duration: 0.7 });
+}
+
+/** True when an area shows in the free part of the map (with 24 px to spare around it). */
+function inView(bounds) {
+  const { paddingTopLeft: [left, top], paddingBottomRight: [right, bottom] } = freePart();
+  const size = map.getSize();
+  return L.latLngBounds(map.containerPointToLatLng([left - 24, top - 24]), map.containerPointToLatLng([size.x - right + 24, size.y - bottom + 24])).contains(bounds);
 }
 
 function tripList() {
@@ -656,9 +1187,11 @@ function tripList() {
   if (!trip.itins) return [1, 2, 3].map(() => h('div', { class: 'skel' }));
   if (!trip.itins.length) return h('p', { class: 'note', text: 'No route found now. Try a stop near the place, or try later.' });
   return [
-    !trip.fromIsMe && h('p', { class: 'note', text: 'Starting from the centre of the map, because your location is off.' }),
+    h('p', { class: 'note' },
+      !trip.fromIsMe && 'From the centre of the map, because your location is off. ',
+      trip.itins.length > 1 && `${trip.itins.length} options, the earliest arrival first. Tap a card, or a route on the map, to choose.`),
     trip.itins.map(itinCard),
-    h('p', { class: 'fine', text: 'Times are from the timetable. The map shows where the bus really is.' }),
+    h('p', { class: 'fine', text: 'Times are from the timetable. The map shows every bus that is now on the lines of the chosen option. The bus of your trip has a ring around it.' }),
   ];
 }
 
@@ -668,18 +1201,27 @@ function itinCard(it, i) {
   const transit = legs.filter((l) => l.mode !== 'WALK');
   const mins = Math.round((Date.parse(it.startTime) - Date.now()) / 60_000);
   const leaves = mins <= 0 ? 'Leave now' : mins < 60 ? `Leave in ${mins} min` : `Leave at ${hm(it.startTime)}`;
-  const chips = legs.flatMap((leg, n) => [
+  // Each arrow stays with the leg after it, so a new row never ends with a lone arrow.
+  const chips = legs.map((leg, n) => h('span', { class: 'leg' },
     n > 0 && icon('chevron', 'sep'),
     leg.mode === 'WALK'
       ? h('span', { class: 'leg-walk' }, icon('walk'), `${Math.round(leg.duration / 60)}`)
-      : badge(leg),
-  ]);
+      : badge(leg)));
+  // How the time splits up, to compare options: less walking in the rain, or less waiting.
+  const p = tripParts(it);
+  const span = (sec) => (sec < 30 ? '0 min' : formatDuration(sec));
+  const part = (ic, value, label) => h('div', null, h('div', { class: 'part-v', text: value }), h('div', { class: 'part-k' }, icon(ic, 'small'), label));
   return h('div', { class: `itin${sel ? ' sel' : ''}` },
     h('button', { class: 'itin-main', type: 'button', 'aria-expanded': String(sel), onclick: () => selectItin(i) },
+      trip.tags[i]?.length > 0 && h('div', { class: 'tags' }, trip.tags[i].map((t) => h('span', { class: 'tag', text: t }))),
       h('div', { class: 'itin-top' },
         h('span', { class: 'itin-time', text: `${hm(it.startTime)} – ${hm(it.endTime)}` }),
-        h('span', { class: 'itin-dur', text: formatDuration(it.duration) })),
+        h('span', { class: 'itin-dur', text: formatDuration(clockSpan(it.startTime, it.endTime)) })),
       h('div', { class: 'legs' }, chips),
+      h('div', { class: `parts${transit.length ? '' : ' one'}` },
+        part('walk', span(p.walk), p.walkMetres >= 10 ? `walk · ${formatDistance(p.walkMetres)}` : 'walk'),
+        transit.length > 0 && part('wait', span(p.wait), 'wait'),
+        transit.length > 0 && part(transit.some(isBusLeg) ? 'bus' : 'train', span(p.ride), 'ride')),
       h('div', { class: 'itin-sub' },
         h('span', { class: 'leaves', text: leaves }),
         h('span', { class: 'from', dir: 'auto', text: transit[0] ? transit[0].from.name : 'Walk all the way' })),
@@ -691,7 +1233,7 @@ function itinCard(it, i) {
 function steps(it, legs) {
   const step = (time, cls, color, ...main) => h('div', { class: `step ${cls}`, style: color ? `--c:${color}` : null },
     h('div', { class: 'step-time', text: time }), h('div', { class: 'step-rail' }), h('div', { class: 'step-main' }, main));
-  const rows = legs.map((leg) => {
+  const rows = legs.flatMap((leg) => {
     if (leg.mode === 'WALK') {
       const to = leg.to.name === 'END' ? trip.dest.name : leg.to.name;
       const metres = leg.distance ? `${Math.max(10, Math.round(leg.distance / 10) * 10)} m to ` : 'To ';
@@ -700,35 +1242,55 @@ function steps(it, legs) {
         h('div', { class: 'step-sub' }, metres, bdi(to)));
     }
     const stops = (leg.intermediateStops?.length ?? 0) + 1;
-    return step(hm(leg.startTime), '', modeColor(leg.mode),
+    const marks = landmarksAlong(decodePolyline(leg.legGeometry.points, leg.legGeometry.precision), landmarks, { max: Math.min(4, stops) });
+    // The time at the stop before the bus comes is a step too, when it is 2 minutes or more.
+    const before = it.legs[it.legs.indexOf(leg) - 1];
+    const waitFrom = before ? before.endTime : it.startTime;
+    const wait = clockSpan(waitFrom, leg.startTime);
+    return [wait >= 120 && step(hm(waitFrom), 'walk', null,
+      h('div', { class: 'step-title', text: `Wait ${formatDuration(wait)}` }),
+      h('div', { class: 'step-sub' }, 'At ', bdi(leg.from.name))),
+    step(hm(leg.startTime), '', modeColor(leg.mode),
       h('div', { class: 'step-title' }, badge(leg), ' ', bdi((leg.headsign ?? '').replace('_', ', '))),
       h('div', { class: 'step-sub' }, 'Board at ', bdi(leg.from.name)),
       h('div', { class: 'step-sub' }, `${stops} ${stops === 1 ? 'stop' : 'stops'} · ${formatDuration(leg.duration)} · get off ${hm(leg.endTime)} at `, bdi(leg.to.name)),
-      isBusLeg(leg) ? liveLine(leg) : h('div', { class: 'live' }, h('span', { text: 'No live position for rail lines.' })));
+      marks.length > 0 && landmarkChips(marks),
+      isBusLeg(leg) ? liveLine(leg) : h('div', { class: 'live' }, h('span', { text: 'No live position for rail lines.' })))];
   });
   rows.push(step(hm(it.endTime), 'end', null, h('div', { class: 'step-title' }, 'Arrive at ', bdi(trip.dest.name))));
-  return h('div', { class: 'steps' }, rows);
+  return h('div', { class: 'steps' }, rows.filter(Boolean));
 }
 
-function liveLine(leg) {
+/** Live state of the bus of one leg. `near` adds the distance from that place (the open stop). */
+function liveLine(leg, near = null) {
   const text = h('span');
   const btn = h('button', { type: 'button', text: 'Show', hidden: true });
   const el = h('div', { class: 'live' }, text, btn);
-  liveEls.push({ leg, el, text, btn });
+  liveEls.push({ leg, el, text, btn, near });
   return el;
 }
 
 // ---------- wiring ----------
 const refreshSoon = debounce(() => refresh(), 400);
+const syncStopsSoon = debounce(syncStops, 300);
 map.on('moveend', () => {
   store.set('babus.view', { c: [map.getCenter().lat, map.getCenter().lng], z: map.getZoom() });
-  if (!tripBusLegs().length) refreshSoon(); // trip mode does not depend on the visible area
+  // Only tracked lines depend on the visible area. A trip or a stop keeps its own buses.
+  if (liveMode() === 'lines') refreshSoon(); else syncStopsSoon();
 });
 map.on('click', () => {
   showResults(null);
   if (sheetMode === 'bus') closeSheet();
+  // A tap on the map makes room for the map. It does not close the stop: the X does that.
+  else if (sheetMode === 'stop' && !wide.matches) sheet.classList.add('peek');
 });
 document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(timer) : refresh()));
 addEventListener('online', () => refresh());
+
+loadData('data/stops.json', (rows) => { allStops = rows; stopsArea = null; syncStops(); })
+  .catch((err) => { console.warn('The stops did not load', err); stopsFailed = !allStops.length; describe(); });
+loadData('data/landmarks.json', (marks) => { landmarks = marks; }).catch((err) => console.warn('No landmarks', err));
+// Data that an older version of the app kept is of no use now.
+globalThis.caches?.keys().then((names) => names.filter((n) => n.startsWith('babus-data-') && n !== DATA_CACHE).forEach((n) => caches.delete(n)));
 
 refresh();

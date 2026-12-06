@@ -1,10 +1,10 @@
 # Babus design
 
-Date: 2026-12-06. Research: [israel-bus-app-feasibility.md](../../research/israel-bus-app-feasibility.md).
+Date: 2026-12-06. Changed on 2026-12-07: the map shows stops first, not all buses. Research: [israel-bus-app-feasibility.md](../../research/israel-bus-app-feasibility.md).
 
 ## Goal
 
-A personal, ad-free web app for two people. It shows live bus positions in Israel and plans trips. It is not commercial. It has no payment.
+A personal, ad-free web app for two people. It shows bus stops, their departures, and the live buses that matter to the user. It plans trips. It is not commercial. It has no payment.
 
 ## Constraints
 
@@ -18,7 +18,11 @@ A personal, ad-free web app for two people. It shows live bus positions in Israe
 |---|---|---|
 | Live bus positions | Open Bus Stride API (Hasadna) | CORS open, gzip. Positions are 2 to 4 minutes old. One snapshot per minute. |
 | Line number, destination, operator | Stride `gtfs_routes/list` | Keyed by `line_ref`. |
-| Trip plans | Transitous `/api/v5/plan` | Timetable only, no live delays. |
+| Trip plans | Transitous `/api/v5/plan` | Timetable only, no live delays. The app asks for 6 options. `detailedTransfers=true` gives a walk between two stops its path and its distance. |
+| Departures of a stop | Transitous `/api/v5/stoptimes` | The next 100, from 20 minutes before now. Timetable only. Without `exactRadius=true` the answer also has the stop with the same name across the street. |
+| Route of one departure | Transitous `/api/v5/trip` | Path and stops of the trip. |
+| Stops and their lines | Ministry of Transport GTFS, built into `data/stops.json` | 30,848 stops where a trip stops. Each stop has its place, name, code, mode, and 3 busiest lines. Transitous knows a stop as `il-Israel-MOT_<stop_id>`. |
+| Landmarks | OpenStreetMap through Overpass, built into `data/landmarks.json` | About 3,100 places with a kind and a rank from 1 to 3. |
 | Place search | Transitous `/api/v1/geocode` | Hebrew and English. |
 | Base map | OpenFreeMap vector tiles on OpenStreetMap data | No key. Light and dark styles. Drawn by MapLibre GL inside Leaflet. CARTO tiles were tried first, but they now need an API key. |
 
@@ -26,16 +30,25 @@ Facts the code relies on:
 
 - Stride `line_ref` equals the GTFS `route_id`. Transitous `routeId` is `il-Israel-MOT_<route_id>`.
 - A planned trip matches one live bus when the `line_ref` matches and the Stride `siri_ride__scheduled_start_time` equals the Transitous `tripFrom.scheduledDeparture`. Test result: 8 of 8 matches.
+- A departure of a stop matches one live bus the same way. The Transitous `tripId` holds the start time of the trip as an Israel clock time. Test result: 12 of 12 matches.
+- Stride accepts a list of its route ids in `siri_routes__ids`. One request gets the buses of all lines of a stop.
 - Some Stride rows have clock values years in the future. Always send `recorded_at_time_to`.
 - Stride `bearing` is degrees clockwise from north. `velocity` is km/h, and 255 is a bad value.
 
 ## Features
 
-1. **Live map.** Opens on the user's location. Shows buses in view as round markers with the line number and a direction arrow. Refreshes every 30 s. Stops when the page is hidden.
-2. **Line filter.** Type line numbers to show only those lines.
-3. **Bus card.** Tap a bus to see line, destination, operator, speed, and the age of the position.
-4. **Trip planner.** Search for a destination. The app lists route options from the user's location. The selected option is drawn on the map.
-5. **Your bus.** For each bus leg of the selected option, the app fetches all buses on that route (no map-area limit) and highlights the exact bus for the planned trip. If the trip started more than 6 minutes ago and no bus reports, the app warns that the bus may not be running.
+1. **Stops first.** The map opens on the user's location and shows the stops, not the buses. The stops come from a built-in file, so they show at once. From zoom 15 a stop is a dot. From zoom 16 a stop has a label with its 3 busiest lines and the count of the other lines.
+2. **Stop panel.** Tap a stop to see each line, its destination, and its next times. The list has only the departures of this exact stop. The map shows only the buses that go to this stop. A tap on the map makes the panel small. Only the X closes the stop. A late bus stays in the list while its position shows that it did not pass the stop (maximum 20 minutes).
+3. **Line route.** Tap a line in the stop panel. The map draws the route from the stop to the last stop. The panel shows the stop count, the last stop, and the landmarks on the way.
+4. **Trip planner.** Search for a destination. The map draws all route options at the same time. The list has the earliest arrival first, and the app chooses that option. When the trip closes, the map goes back to where it was. The chosen option has full colour, with a dashed line for a walk and a solid line for a ride. The other options are faded.
+5. **Option labels.** Each option has a label on the map with its lines and its duration. A tap on a label, a faded line, or a card chooses the option. A label moves or hides when it covers a different label, a bus, or a control.
+6. **Effort of each option.** Each card shows the minutes of walking, waiting, and riding, and the walking distance. Tags mark the option that arrives first and the option with the least walking. The steps of the chosen option list each walk, each wait of 2 minutes or more, and each ride.
+7. **Your bus.** In a trip, the map shows the buses that are now on the lines of the chosen option. The app highlights the exact bus for the planned trip. If the trip started more than 6 minutes ago and no bus reports, the app warns that the bus may not be running.
+8. **Landmarks.** A ride shows the landmarks that it passes (maximum 4 in a trip, 6 on a line route). The search finds landmarks by name and by kind, for example `hospital`, nearest first. In `Wolfson hospital`, the kind is `hospital` and the other word is the name.
+9. **Track a line.** Type line numbers to see the buses of those lines in the map area. This is the only mode that shows buses without a stop or a trip.
+10. **Bus card.** Tap a bus to see line, destination, operator, speed, and the age of the position.
+
+Live data refreshes every 30 s. It stops when the page is hidden. When no stop, trip, or tracked line is active, the app does not get live data.
 
 ## Structure
 
@@ -43,23 +56,38 @@ Facts the code relies on:
 |---|---|
 | `index.html` | Page shell. Loads Leaflet and MapLibre GL from a CDN with integrity hashes. |
 | `style.css` | All styles. Light and dark. Bottom sheet on phones, side panel on wide screens. |
-| `lib.js` | Pure functions: de-duplicate bus rows, parse names, decode polylines, match a ride, format times. |
+| `lib.js` | Pure functions: de-duplicate bus rows, parse names, decode polylines, match a ride, format times, build the list of a stop, measure the parts of a trip, place labels, find landmarks. |
 | `lib.test.js` | Tests for `lib.js`. Run with `node --test`. |
 | `app.js` | Map, network calls, rendering. |
+| `data/stops.json`, `data/landmarks.json` | Built-in data. Without `stops.json` the map has no stops. Without `landmarks.json` the app has no landmarks. |
+| `tools/build_data.py` | Builds the files in `data/` from the GTFS file and from Overpass. |
 | `manifest.webmanifest`, `icon.*` | Home-screen install. |
+
+## Built-in data
+
+- The app keeps the two data files in the Cache Storage of the browser (`babus-data-1`). At the start it uses this copy at once.
+- If the last check is more than 24 hours old, the app asks the site for the file with a conditional request. It replaces the copy only if the `ETag` (or `Last-Modified`) value changed.
+- If the shape of a data file changes, change the number in the cache name. The app then deletes the old copies.
+- A stop that the ministry removed stays on the map until the next build of the file. A tap on it shows a timetable error.
 
 ## Error handling
 
 - Network calls time out after 20 s. The status pill shows the failure and the app tries again on the next cycle.
 - Text from the APIs goes into the page with `textContent` only.
-- Below zoom 13 (11 with a line filter) the app does not fetch. It asks the user to zoom in.
+- Below zoom 15 the app does not show stops. It asks the user to zoom in. Tracked lines need zoom 11 or more.
+- If the stop file does not load and the browser has no copy, the status pill tells the user to open the app again.
 
 ## Not included
 
-- Payment. Stop timetables. Trip start points other than the current location. Offline use. Live train positions (the ministry does not publish them).
+- Payment. Trip start points other than the current location. A choice of the departure time. Offline use. Live train positions (the ministry does not publish them).
 
 ## Known limits
 
 - Positions are 2 to 4 minutes old. The ministry's own feed is 15 to 30 s fresh, but it needs registration and a server.
 - Both services are run by volunteers and can be down.
-- Trip times come from the timetable.
+- Trip times and stop times come from the timetable.
+- A label of a route option hides when the map has no room for it. The card in the list stays.
+- A first-time-user test with an agent that did not know the app gave 6 of 10 for ease and 6 of 10 for polish. Its findings are fixed, but the test did not run again.
+- The app decides that a bus passed a stop from the straight-line distance between them. On a route that goes near the stop two times, this can be wrong.
+- The files in `data/` get old. Build them again about once a month.
+- A place that is drawn two times in OpenStreetMap can show as two landmarks.
