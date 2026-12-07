@@ -22,7 +22,9 @@ Do not open `index.html` directly from the disk. The browser blocks the scripts 
 
 ### Stops
 
-- **See the stops.** The map opens on the stops near you. The stops are built into the app, so they show at once. The small numbers next to a stop are its lines. The first number is the busiest line. `+5` means that 5 more lines use the stop.
+- **See the stops.** The map opens on the stops near you. The stops are built into the app, so they show at once. A stop is a small sign on a pole, like the sign on the street. A yellow sign is a bus stop, a green sign is a light rail stop, and a red sign is a train station.
+- **Read a sign.** Under the picture are the 3 busiest lines of the stop, one in each row. The last row, for example `+20`, tells you that 20 more lines use the stop. If the map has no room for the rows, only the picture shows. Zoom in to see the rows.
+- **See all lines and their hours.** Tap the last row of a sign. A card opens on the map with all the lines of the stop. Each line shows its first bus and its last bus. Select "Sun – Thu", "Fri" or "Sat" to see a different kind of day. The card opens on the kind of day of today.
 - **Find the stops.** If the map is too far out, the status pill says "Tap here to zoom in to the stops". Tap it.
 - **See the departures.** Tap a stop. The panel lists each line, its destination, and its next departure times. The list has only the buses of this stop. The stop on the other side of the street has its own list.
 - **See the buses that come.** When a stop is open, the map shows only the buses that go to that stop. A line that has a live bus shows "Live" and the distance of the bus.
@@ -62,15 +64,16 @@ node --test
 
 Do these manual checks in the browser:
 
-1. The map shows stops with line numbers. No bus shows.
-2. Tap a stop. A panel opens with lines and times. The status pill counts the buses that come to the stop.
-3. Tap a line in the panel. The map draws its route from the stop.
-4. Tap the map. The panel becomes small and stays open.
-5. Close the panel. Search for a place (Hebrew or English) and select a result. Route options appear on the map and in the list. The first card has the earliest arrival.
-6. Tap a faded route on the map. That option gets the full colour, and its card opens in the list.
-7. Select an option with a bus. The step list shows a live line for the bus. "Show" moves the map to the bus.
-8. Search for `hospital`. The first results are the nearest hospitals.
-9. Close the panel. The route disappears, and the map goes back to where it was.
+1. The map shows stops as small signs with line numbers. No bus shows.
+2. Tap the last row of a sign (`+20` or an arrow). A card opens with all the lines of the stop and their hours. Tap "Fri". The hours change.
+3. Tap a stop. A panel opens with lines and times. The status pill counts the buses that come to the stop.
+4. Tap a line in the panel. The map draws its route from the stop.
+5. Tap the map. The panel becomes small and stays open.
+6. Close the panel. Search for a place (Hebrew or English) and select a result. Route options appear on the map and in the list. The first card has the earliest arrival.
+7. Tap a faded route on the map. That option gets the full colour, and its card opens in the list.
+8. Select an option with a bus. The step list shows a live line for the bus. "Show" moves the map to the bus.
+9. Search for `hospital`. The first results are the nearest hospitals.
+10. Close the panel. The route disappears, and the map goes back to where it was.
 
 ## Put it on your phones
 
@@ -88,6 +91,7 @@ Open <https://rg1989.github.io/babus/> on the phone, then:
 | Live bus positions | [Open Bus](https://open-bus-map-search.hasadna.org.il/) by Hasadna (Ministry of Transport data) | Positions are 2 to 4 minutes old. |
 | Departures, trip plans, and place search | [Transitous](https://transitous.org/) | Times come from the timetable, not from live data. |
 | Stops and their lines (`data/stops.json`) | Ministry of Transport timetable (GTFS) | Built into the app. About 30,800 stops. |
+| All lines of each stop and their hours (`data/lines/`) | Ministry of Transport timetable (GTFS) | 100 small files. The app downloads one file when you open the lines of a stop. |
 | Landmarks (`data/landmarks.json`) | [OpenStreetMap](https://www.openstreetmap.org/copyright) through the Overpass API | Built into the app. About 3,100 places. |
 | Map | [OpenFreeMap](https://openfreemap.org), OpenMapTiles, OpenStreetMap | |
 
@@ -96,6 +100,8 @@ Open <https://rg1989.github.io/babus/> on the phone, then:
 - The app cannot sell tickets. Use an approved payment app for that.
 - Stops show only at street level.
 - A stop lists its next 100 departures.
+- The first bus and the last bus of a line are for a usual week. On a holiday the hours can be different.
+- A bus after midnight counts as the end of the evening before. A night line shows the hours of its night.
 - A late bus stays in the list of its stop for a maximum of 20 minutes. It stays only while its live position shows that it did not pass the stop.
 - Hospitals, stations, malls, universities, stadiums, and museums are all in the landmark list. Schools, parks, and other places are in the list only if they are well known (OpenStreetMap links them to Wikidata).
 
@@ -106,12 +112,13 @@ The stops and the landmarks are files in `data/`. The app does not ask a server 
 - The first start downloads the two files (about 0.8 MB). The browser keeps a copy.
 - The next starts use the copy. The stops show at once.
 - One time each day the app asks the site if the files changed. It downloads a file only if it changed.
+- The lines of each stop and their hours are in 100 small files in `data/lines/`. The app downloads one of them (about 20 KB) when you open the lines of a stop.
 
 ### Update the files
 
-**Stops.** The workflow builds the stop file again each Sunday. If the file changed, the workflow commits it to `main` and publishes the site. You do not need to do anything.
+**Stops and lines.** The workflow builds `data/stops.json` and the files in `data/lines/` again each Sunday. If a file changed, the workflow commits it to `main` and publishes the site. You do not need to do anything.
 
-- To build the file at a different time, open the Actions tab of the repository. Select "Publish", then "Run workflow".
+- To build the files at a different time, open the Actions tab of the repository. Select "Publish", then "Run workflow".
 - The workflow commits to `main`. Do `git pull` before you change a local copy.
 - GitHub stops the schedule of a public repository after 60 days without activity. If the stops on the site get old, enable the workflow again in the Actions tab.
 
@@ -126,7 +133,7 @@ The stops and the landmarks are files in `data/`. The app does not ask a server 
 2. Run the tests.
 3. Commit `data/landmarks.json` and push.
 
-To build the two files by hand, run the script with no flag. It downloads the timetable (about 160 MB). If you have the file, give its path: `python3 tools/build_data.py path/to/gtfs.zip`. To build only the stops, add `--stops`.
+To build all the files by hand, run the script with no flag. It downloads the timetable (about 160 MB). If you have the file, give its path: `python3 tools/build_data.py path/to/gtfs.zip`. To build only the stops and their lines, add `--stops`.
 
 If the timetable gives fewer than 20,000 stops, the script stops and writes nothing.
 
@@ -139,9 +146,9 @@ The public Overpass servers are often busy. The script tries again for some minu
 | `index.html`, `style.css` | Page and styles. |
 | `app.js` | Map, network calls, and screens. |
 | `lib.js`, `lib.test.js` | Logic without a browser, and its tests. |
-| `data/` | Built-in data: the stops with their lines, and the landmarks. |
+| `data/` | Built-in data: the stops, the lines of each stop with their hours, and the landmarks. |
 | `tools/build_data.py` | Builds the files in `data/`. |
-| `.github/workflows/publish.yml` | Publishes the site. Builds the stop file again each week. |
+| `.github/workflows/publish.yml` | Publishes the site. Builds the stop files again each week. |
 | `docs/research/` | Research on data sources and payment. |
 | `docs/superpowers/specs/` | Design notes. |
 

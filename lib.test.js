@@ -4,7 +4,8 @@ import {
   latestPerVehicle, destinationOf, formatAge, formatDuration, decodePolyline,
   parseLines, lineRefOf, isSameRide, rideStatus, strideWindow, placeSubtitle,
   metres, formatDistance, tripStartMs, departureOf, stopBoard, hasPassed,
-  tripParts, routeKey, labelSpots, placeLabels, landmarksAlong, findLandmarks, stopInfo, stopsIn, clockSpan,
+  tripParts, routeKey, labelSpots, placeSigns, landmarksAlong, findLandmarks, stopInfo, stopsIn, clockSpan,
+  dayKind, lineHours, gtfsId, linesFile,
 } from './lib.js';
 
 const NOW = Date.parse('2026-12-06T21:45:00Z');
@@ -229,15 +230,53 @@ test('labelSpots puts each label where its route is alone', () => {
   assert.deepEqual(labelSpots([shared, shared, []]), [shared[10], shared[10], null]);
 });
 
-// ---------- stop labels ----------
-test('placeLabels keeps labels off other stops and off each other', () => {
-  const sides = placeLabels([
-    { x: 100, y: 100, w: 40 },   // free: label goes to the right
-    { x: 300, y: 100, w: 40 },   // a stop sits just to its right: label goes to the left
-    { x: 320, y: 100, w: 40 },   // the stop before is on its left: right is free
-    { x: 200, y: 104, w: 60 },   // labels of other stops are on both sides: no label
-  ]);
-  assert.deepEqual(sides, ['right', 'left', 'right', null]);
+// ---------- stop signs ----------
+// A sign is a flag on a pole. The foot of the pole is the stop. w and h are the size of the flag with its line list.
+const flag = { w: 28, h: 68 };
+
+test('placeSigns gives a stop with free room a flag with its line list', () => {
+  assert.deepEqual(placeSigns([{ x: 100, y: 200, ...flag }]), [{ side: 'right', full: true }]);
+});
+
+test('placeSigns turns the flags of two stops across a street away from each other', () => {
+  const out = placeSigns([{ x: 100, y: 200, ...flag }, { x: 122, y: 200, ...flag }]);
+  assert.deepEqual(out, [{ side: 'left', full: true }, { side: 'right', full: true }]);
+});
+
+test('placeSigns leaves out the line list when it would cover a stop', () => {
+  // The second stop is 50 px above the first one, where the long flag of the first one would be.
+  const out = placeSigns([{ x: 100, y: 200, ...flag }, { x: 100, y: 150, ...flag }]);
+  assert.deepEqual(out, [{ side: 'right', full: false }, { side: 'right', full: true }]);
+});
+
+test('placeSigns gives each stop of a crowd a sign', () => {
+  const out = placeSigns([{ x: 100, y: 100, ...flag }, { x: 104, y: 100, ...flag }, { x: 108, y: 100, ...flag }]);
+  assert.deepEqual(out, [{ side: 'left', full: true }, { side: 'right', full: true }, { side: 'right', full: false }]);
+});
+
+// ---------- lines of a stop and their hours (data/lines/<n>.json) ----------
+test('dayKind gives the kind of day in Israel: weekday, Friday or Saturday', () => {
+  assert.equal(dayKind(Date.parse('2026-12-07T10:00:00Z')), 0); // Monday
+  assert.equal(dayKind(Date.parse('2026-12-11T10:00:00Z')), 1); // Friday
+  assert.equal(dayKind(Date.parse('2026-12-12T10:00:00Z')), 2); // Saturday
+  assert.equal(dayKind(Date.parse('2026-12-11T22:30:00Z')), 1); // 00:30 on Saturday in Israel: still the Friday of the buses
+  assert.equal(dayKind(Date.parse('2026-12-12T03:00:00Z')), 2); // 05:00 on Saturday in Israel
+});
+
+test('lineHours gives the first and the last time of a line on a kind of day', () => {
+  const line = ['61', 310, 1475, 320, 990]; // no Saturday
+  assert.equal(lineHours(line, 0), '05:10 – 00:35');
+  assert.equal(lineHours(line, 1), '05:20 – 16:30');
+  assert.equal(lineHours(line, 2), '');
+  const night = ['9', -1, -1, -1, -1, 1260, 1430]; // Saturday evening only
+  assert.equal(lineHours(night, 0), '');
+  assert.equal(lineHours(night, 2), '21:00 – 23:50');
+});
+
+test('linesFile gives the file that has the lines of a stop', () => {
+  assert.equal(gtfsId('il-Israel-MOT_45038'), '45038');
+  assert.equal(linesFile('il-Israel-MOT_45038'), 'data/lines/38.json');
+  assert.equal(linesFile('il-Israel-MOT_abc'), 'data/lines/0.json');
 });
 
 // ---------- landmarks ----------

@@ -1,5 +1,5 @@
 # Publishes the site to GitHub Pages after each push to main.
-# One time each week it first builds data/stops.json again from the timetable of the Ministry of Transport.
+# One time each week it first builds data/stops.json and data/lines/ again from the timetable of the Ministry of Transport.
 # The landmarks do not have a schedule: the public Overpass servers fail too often. Build them by hand (see README).
 name: Publish
 
@@ -11,12 +11,12 @@ on:
   workflow_dispatch:
     inputs:
       refresh:
-        description: Build the stop file again before the site is published
+        description: Build the stop files again before the site is published
         type: boolean
         default: true
 
 permissions:
-  contents: write # the weekly run commits the new stop file
+  contents: write # the weekly run commits the new stop files
   pages: write
   id-token: write
 
@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Build the stop file again
+      - name: Build the stop files again
         if: github.event_name == 'schedule' || inputs.refresh
         # The script writes nothing if the timetable looks broken (fewer than 20,000 stops).
         run: python3 tools/build_data.py --stops
@@ -41,17 +41,18 @@ jobs:
       - name: Run the tests
         run: node --test
 
-      - name: Commit the new stop file
+      - name: Commit the new stop files
         if: github.event_name == 'schedule' || inputs.refresh
         # ponytail: if main moved during the run, the push fails and the run stops. The next run does the work again.
         run: |
-          if git diff --quiet -- data/stops.json; then
-            echo "The stop file did not change."
+          git add data/stops.json data/lines
+          if git diff --cached --quiet; then
+            echo "The stop files did not change."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Update the stop file from the timetable" -- data/stops.json
+          git commit -m "Update the stop files from the timetable"
           git push
 
       - uses: actions/upload-pages-artifact@v5

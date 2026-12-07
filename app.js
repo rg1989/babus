@@ -3,7 +3,8 @@ import {
   latestPerVehicle, destinationOf, formatAge, formatDuration, decodePolyline,
   parseLines, lineRefOf, isSameRide, rideStatus, strideWindow, placeSubtitle,
   metres, formatDistance, departureOf, stopBoard, hasPassed, tripParts, routeKey, labelSpots,
-  placeLabels, landmarksAlong, findLandmarks, stopInfo, stopsIn, clockSpan,
+  placeSigns, landmarksAlong, findLandmarks, stopInfo, stopsIn, clockSpan,
+  dayKind, lineHours, gtfsId, linesFile,
 } from './lib.js';
 
 const STRIDE = 'https://open-bus-stride-api.hasadna.org.il';
@@ -23,6 +24,7 @@ const ICONS = {
   x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   bus: '<svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="15" rx="3"/><path d="M4 11h16M8 18v2.5M16 18v2.5M8.5 14.6h.01M15.5 14.6h.01"/></svg>',
   train: '<svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="14" rx="4"/><path d="M5 10h14M9 17l-2 4M15 17l2 4M9.5 13.6h.01M14.5 13.6h.01"/></svg>',
+  tram: '<svg viewBox="0 0 24 24"><rect x="5" y="7" width="14" height="11" rx="3"/><path d="M8.5 3h7M12 3v4M5 12.5h14M9 18l-1.5 3M15 18l1.5 3M9.5 15.3h.01M14.5 15.3h.01"/></svg>',
   walk: '<svg viewBox="0 0 24 24"><circle cx="13" cy="4.5" r="1.6"/><path d="m9 21 2.2-6.2L9.5 12l.9-4.2 3 .7 1.4 2.7 2.7 1M10.4 7.8 7.5 9.6l-.5 3M13 15l2 2.2.6 3.8"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.3-7-11.2a7 7 0 0 1 14 0C19 14.7 12 21 12 21z"/><circle cx="12" cy="9.8" r="2.4"/></svg>',
   locate: '<svg viewBox="0 0 24 24"><path d="M3 11 21 3l-8 18-2.2-7.8z"/></svg>',
@@ -100,6 +102,7 @@ let fetchOk = false;      // false until a live fetch succeeds
 let lines = parseLines(store.get('babus.lines'));
 let trip = null;          // { dest, from, fromIsMe, itins, keys, sel, error }
 let stop = null;          // selected stop: { id, name, lat, lon, code, times, board, error }
+let openSign = null;      // stop whose list of all lines is open on the map: { ...stop, side, kind, lines, failed }
 let tracks = new Map();   // vehicle ref -> recent positions [{ lat, lon, t }]
 let selectedBus = null;   // vehicle ref
 let sheetMode = null;     // 'trip' | 'stop' | 'bus' | 'about'
@@ -252,12 +255,15 @@ statusEl.addEventListener('click', () => {
 
 // ---------- stops ----------
 const stops = new Map();    // stop id -> Leaflet marker
-// Stops are dots on a canvas. The tolerance makes a small dot easy to hit with a finger.
+// A stop is a dot on a canvas, in the colour of its sign. From LABEL_ZOOM the sign stands on the dot (see syncLabels).
+// The tolerance makes a small dot easy to hit with a finger.
 const stopCanvas = L.canvas({ padding: 0.3, tolerance: 12 });
-const stopRadius = () => (map.getZoom() >= 17 ? 6.5 : map.getZoom() >= 16 ? 5.5 : 4);
+const stopRadius = () => (map.getZoom() >= LABEL_ZOOM ? 3 : 4.5);
+const signColor = (mode) => css(mode === 'TRAM' ? '--sign-tram' : mode === 'RAIL' ? '--sign-rail' : '--sign');
+const signIcon = (mode) => (mode === 'TRAM' ? 'tram' : mode === 'RAIL' ? 'train' : 'bus');
 const stopStyle = (s) => ({
-  renderer: stopCanvas, radius: stopRadius(), weight: 2.5, bubblingMouseEvents: false,
-  color: modeColor(s.mode), fillColor: css('--solid'), fillOpacity: 1,
+  renderer: stopCanvas, radius: stopRadius(), weight: 1.5, bubblingMouseEvents: false,
+  color: css('--sign-ink'), fillColor: signColor(s.mode), fillOpacity: 1,
 });
 
 function addStop(row) {
@@ -295,31 +301,133 @@ function syncStops() {
 }
 map.on('zoomend', () => { const r = stopRadius(); stops.forEach((m) => m.setRadius(r)); });
 
-/** Small labels with the busiest lines of each stop. A label that has no free room is left out. */
+const PLATE_H = 16, ROW_H = 14, MORE_H = 15; // heights of the parts of a sign, the same as in style.css
+
+/**
+ * The sign of each stop in view: a flag on a pole, like the yellow sign on the street. Under the picture are the
+ * busiest lines, one in each row, and a row that opens the list of all lines. A list that has no free room is left out.
+ */
 function syncLabels() {
   labelLayer.clearLayers();
-  if (!map.hasLayer(stopLayer) || map.getZoom() < LABEL_ZOOM) return;
+  if (!map.hasLayer(stopLayer) || map.getZoom() < LABEL_ZOOM) return closeLines();
   const view = map.getBounds();
-  const items = [];
-  // The open stop has a large pin. Its own label and the labels right next to it would sit under that pin.
+  // The open stop has a large pin. Its own sign and the signs right next to it would sit under that pin.
   const pin = stop && map.latLngToContainerPoint([stop.lat, stop.lon]);
+  const items = [];
   for (const m of stops.values()) {
     const { count, top } = m.stop;
-    if (!count || !view.contains(m.getLatLng())) continue;
-    const tokens = [...top.slice(0, 3), ...(count > 3 ? [`+${count - 3}`] : [])];
+    if (m.stop.id === openSign?.id || !view.contains(m.getLatLng())) continue;
     const at = map.latLngToContainerPoint(m.getLatLng());
     if (pin && at.distanceTo(pin) < 44) continue;
-    items.push({ stop: m.stop, count, tokens, x: at.x, y: at.y, w: 12 + 6.6 * tokens.join('').length + 5 * (tokens.length - 1) });
+    const rows = top.slice(0, 3);
+    // The last row opens the list: "+20" if the stop has more lines, an arrow if it does not.
+    const more = count > rows.length ? `+${count - rows.length}` : '';
+    const w = Math.max(24, 10 + 6.8 * Math.max(more.length, ...rows.map((t) => t.length)));
+    items.push({ stop: m.stop, rows, more, x: at.x, y: at.y, w, h: PLATE_H + ROW_H * rows.length + MORE_H });
   }
-  // Stops with the most lines choose first, so they keep their label when space is short.
-  items.sort((a, b) => b.count - a.count);
-  placeLabels(items).forEach((side, i) => {
-    if (!side) return;
-    const { stop: s, count, tokens } = items[i];
-    const el = h('div', { class: `stop-lbl ${side}` }, tokens.map((t, n) => h(n === 0 ? 'b' : count > 3 && n === tokens.length - 1 ? 'i' : 'span', { text: t })));
-    L.marker([s.lat, s.lon], { icon: L.divIcon({ className: 'lbl-wrap', html: el, iconSize: [0, 0] }), keyboard: false })
+  // Stops with the most lines choose first, so they keep their list when space is short.
+  items.sort((a, b) => b.stop.count - a.stop.count);
+  placeSigns(items, { plateH: PLATE_H }).forEach(({ side, full }, i) => {
+    const { stop: s, rows, more, w } = items[i];
+    const list = full && rows.length > 0;
+    const el = h('div', { class: `sign ${side} m-${s.mode.toLowerCase()}${list ? ' full' : ''}`, style: list && `--w:${w}px` },
+      h('div', { class: 'flag' },
+        h('div', { class: 'plate' }, icon(signIcon(s.mode))),
+        list && rows.map((t) => h('div', { class: 'row', text: t })),
+        list && h('button', {
+          class: 'more', type: 'button', 'aria-label': `All ${s.count} lines of this stop and their hours`,
+          onclick: (e) => { e.stopPropagation(); openLines(s); }, // not a tap on the stop
+        }, more || icon('chevron'))),
+      h('i', { class: 'pole' }));
+    L.marker([s.lat, s.lon], { icon: L.divIcon({ className: 'lbl-wrap', html: el, iconSize: [0, 0] }), keyboard: false, zIndexOffset: list ? 100 : 0 })
       .on('click', () => selectStop(s)).addTo(labelLayer);
   });
+}
+
+// ---------- all lines of a stop and their hours, on the map ----------
+const signCard = L.marker([0, 0], { icon: L.divIcon({ className: 'lbl-wrap', iconSize: [0, 0] }), keyboard: false, zIndexOffset: 900 });
+const lineFiles = new Map(); // file name -> promise of its content
+const DAY_KINDS = ['Sun – Thu', 'Fri', 'Sat'];
+
+/** All lines of a stop, busiest first, with their hours. The lines are in 100 small files, so one tap downloads little. */
+function stopLines(s) {
+  const file = linesFile(s.id);
+  if (!lineFiles.has(file)) {
+    lineFiles.set(file, fetch(file).then((res) => (res.ok ? res.json() : Promise.reject(new Error(`${file}: HTTP ${res.status}`))))
+      .catch((err) => { lineFiles.delete(file); throw err; })); // so the next tap tries again
+  }
+  return lineFiles.get(file).then((all) => all[gtfsId(s.id)] ?? []);
+}
+
+async function openLines(s) {
+  haptic('select');
+  showResults(null);
+  // The card opens to the side of the screen that has more room.
+  const side = map.latLngToContainerPoint([s.lat, s.lon]).x > map.getSize().x / 2 ? 'left' : 'right';
+  openSign = { ...s, side, kind: dayKind(Date.now()), lines: null, failed: false };
+  syncLabels();
+  drawLines(true);
+  try {
+    const found = await stopLines(s);
+    if (openSign?.id !== s.id) return;
+    openSign.lines = found;
+  } catch (err) {
+    console.warn('The lines of the stop did not load', err);
+    if (openSign?.id !== s.id) return;
+    openSign.failed = true;
+  }
+  drawLines(true);
+}
+
+function closeLines() {
+  if (!openSign) return;
+  openSign = null;
+  signCard.remove();
+  syncLabels();
+}
+
+function drawLines(reveal) {
+  const s = openSign;
+  const today = dayKind(Date.now());
+  // Until the file is here, the card shows the lines that the map knows.
+  const rows = s.lines ?? s.top.map((name) => [name]);
+  const scroll = signCard.getElement()?.querySelector('.sc-rows')?.scrollTop ?? 0;
+  const box = h('div', { class: 'sc-box' },
+    h('div', { class: 'sc-head' },
+      h('span', { class: 'plate' }, icon(signIcon(s.mode))),
+      h('div', { class: 'sc-name' }, h('b', { dir: 'auto', text: s.name }), h('span', { text: [s.code && `Stop ${s.code}`, s.count > 0 && `${s.count} ${s.count === 1 ? 'line' : 'lines'}`].filter(Boolean).join(' · ') })),
+      h('button', { class: 'sc-x', type: 'button', 'aria-label': 'Close the list of lines', onclick: closeLines }, icon('x'))),
+    h('div', { class: 'sc-days', role: 'group', 'aria-label': 'Kind of day' }, DAY_KINDS.map((name, kind) => h('button', {
+      class: kind === s.kind ? 'on' : '', type: 'button', 'aria-pressed': String(kind === s.kind),
+      onclick: () => { haptic('tap'); s.kind = kind; drawLines(false); },
+    }, name, kind === today && h('i', { text: 'today' })))),
+    h('div', { class: 'sc-rows' }, rows.map((line) => {
+      const hours = s.lines && lineHours(line, s.kind);
+      return h('div', { class: 'sc-row' },
+        h('b', { text: line[0] }),
+        h('span', { class: hours ? '' : 'off', text: hours || (s.lines ? 'No service' : s.failed ? '' : '…') }));
+    })),
+    h('p', { class: 'sc-note', role: 'status', text: s.failed ? 'The list did not load. Close it and try again.'
+      : !s.lines ? 'Loading all the lines…' : rows.length ? 'First and last bus, from the timetable. Holidays can be different.' : 'The timetable has no line numbers for this stop.' }),
+    h('button', { class: 'sc-go', type: 'button', onclick: () => selectStop(s) }, 'Next departures', icon('chevron', 'small')));
+  const el = h('div', { class: `sign-card ${s.side} m-${s.mode.toLowerCase()}` }, box, h('i', { class: 'pole' }));
+  // Taps and scrolling inside the card must not move the map or close the card.
+  L.DomEvent.disableClickPropagation(el);
+  L.DomEvent.disableScrollPropagation(el);
+  signCard.setLatLng([s.lat, s.lon]).setIcon(L.divIcon({ className: 'lbl-wrap', html: el, iconSize: [0, 0] })).addTo(map);
+  box.querySelector('.sc-rows').scrollTop = scroll;
+  if (!reveal) return;
+  // Move the map if the card does not fit between the search box and the edges of the screen.
+  // The sizes come from the layout, because the card grows with an animation when it opens.
+  const size = map.getSize();
+  const at = map.latLngToContainerPoint([s.lat, s.lon]);
+  const { paddingTopLeft: [padLeft, top] } = freePart();
+  const min = wide.matches && !sheet.hidden ? padLeft : 10;
+  const w = box.offsetWidth;
+  const left = s.side === 'right' ? at.x - 1 : at.x + 1 - w;
+  const dx = left < min ? left - min : left + w > size.x - 10 ? left + w - size.x + 10 : 0;
+  const dy = Math.min(0, at.y - 10 - box.offsetHeight - top);
+  if (dx || dy) map.panBy([dx, dy], { duration: 0.3 });
 }
 
 const stopPin = L.marker([0, 0], {
@@ -330,6 +438,7 @@ const stopPin = L.marker([0, 0], {
 function selectStop(info) {
   haptic('select');
   showResults(null);
+  closeLines();
   if (!stop) zoomBefore = map.getZoom();
   stop = { ...info, times: null, board: [], open: null, error: null };
   selectedBus = null;
@@ -811,7 +920,7 @@ function aboutCard() {
   return h('div', { class: 'about' },
     h('div', { class: 'brand' }, h('img', { src: 'icon.svg', alt: '', width: 44, height: 44 }), 'Babus'),
     h('div', { class: 'p' }, h('div', { class: 'k', text: 'Reading the map' }),
-      'A ring is a stop: purple for buses, green for the light rail, red for trains. The numbers next to a stop are its lines, the busiest first. "+4" means 4 more lines. In a trip, a dashed line is a walk and a solid line is a ride. The bus of your trip has a ring around it.'),
+      'A yellow sign is a bus stop, a green sign is a light rail stop, and a red sign is a train station. The numbers under a sign are its lines, the busiest first. Tap the last row, for example "+4", to see all the lines of the stop and their first and last bus. In a trip, a dashed line is a walk and a solid line is a ride. The bus of your trip has a ring around it.'),
     h('div', { class: 'p' }, h('div', { class: 'k', text: 'Live buses' }),
       'Positions come from the Ministry of Transport through ', link('https://open-bus-map-search.hasadna.org.il/', 'Open Bus'),
       ' by Hasadna. They arrive 2 to 4 minutes late. Each bus shows how old its position is.'),
@@ -950,7 +1059,7 @@ $('q-clear').addEventListener('click', () => {
 
 // ---------- trip planner ----------
 const modeColor = (mode) => css(mode === 'TRAM' ? '--tram' : /RAIL|SUBWAY|METRO/.test(mode) ? '--rail' : '--accent');
-const modeIcon = (mode) => (mode === 'WALK' ? 'walk' : mode === 'BUS' || mode === 'COACH' ? 'bus' : 'train');
+const modeIcon = (mode) => (mode === 'WALK' ? 'walk' : mode === 'BUS' || mode === 'COACH' ? 'bus' : mode === 'TRAM' ? 'tram' : 'train');
 const lineLabel = (leg) => {
   const name = leg.displayName || leg.routeShortName || '';
   return name.length <= 6 ? name : isBusLeg(leg) ? name.slice(0, 6) : 'Train';
@@ -1280,6 +1389,7 @@ map.on('moveend', () => {
 });
 map.on('click', () => {
   showResults(null);
+  closeLines();
   if (sheetMode === 'bus') closeSheet();
   // A tap on the map makes room for the map. It does not close the stop: the X does that.
   else if (sheetMode === 'stop' && !wide.matches) sheet.classList.add('peek');

@@ -211,25 +211,64 @@ export function labelSpots(paths) {
   });
 }
 
-// ---------- stop labels ----------
+// ---------- stop signs ----------
 
 /**
- * Side of each stop for its small line label, so the map stays clean.
- * `stops` come most important first: [{ x, y, w }] in screen pixels, w = label width.
- * Gives 'right', 'left' or null. A label never covers a stop or a label placed before it.
+ * Where the sign of each stop goes, so the map stays clean. A sign is a flag on a pole, and the foot of the pole is the stop.
+ * `stops` come most important first: [{ x, y, w, h }] in screen pixels. w and h are the size of the flag with its line list.
+ * Gives { side: 'right' | 'left', full } for each stop. `full` is false when only the small sign has room.
+ * A flag never covers a stop or a flag placed before it, but in a crowd the small signs can overlap.
  */
-export function placeLabels(stops, { gap = 9, height = 18 } = {}) {
-  const boxes = stops.map((s) => [s.x - 7, s.y - 7, s.x + 7, s.y + 7]); // the stop dots
+export function placeSigns(stops, { pole = 8, plateW = 18, plateH = 16 } = {}) {
+  const boxes = stops.map((s) => [s.x - 3, s.y - 3, s.x + 3, s.y + 3]); // the foot of each pole
   const free = (b, self) => boxes.every((o, i) => i === self || b[0] >= o[2] || b[2] <= o[0] || b[1] >= o[3] || b[3] <= o[1]);
+  const far = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
   return stops.map((s, i) => {
-    for (const side of ['right', 'left']) {
-      const x = side === 'right' ? s.x + gap : s.x - gap - s.w;
-      const box = [x, s.y - height / 2, x + s.w, s.y + height / 2];
-      if (free(box, i)) { boxes.push(box); return side; }
+    // The flag turns away from the nearest stop, like the flags of two stops across a street.
+    // ponytail: looks at each other stop, fine for the few hundred stops of one screen.
+    let near = null;
+    for (const o of stops) if (o !== s && (!near || far(o, s) < far(near, s))) near = o;
+    const sides = near && near.x > s.x ? ['left', 'right'] : ['right', 'left'];
+    const box = (side, w, h) => {
+      const x = side === 'right' ? s.x : s.x - w;
+      return [x, s.y - pole - h, x + w, s.y - pole];
+    };
+    for (const full of [true, false]) {
+      for (const side of sides) {
+        const b = full ? box(side, s.w, s.h) : box(side, plateW, plateH);
+        if (free(b, i)) { boxes.push(b); return { side, full }; }
+      }
     }
-    return null;
+    boxes.push(box(sides[0], plateW, plateH)); // no free room: the sign shows all the same
+    return { side: sides[0], full: false };
   });
 }
+
+// ---------- lines of a stop and their hours (data/lines/<n>.json, made by tools/build_data.py) ----------
+// A line is [name, first, last, Friday first, Friday last, Saturday first, Saturday last]: minutes after midnight,
+// -1 if the line does not run on that kind of day. A time after midnight is more than 1440.
+
+const DAY_START_MS = 4 * 3_600_000; // a bus at 00:40 is the end of the evening before: the day of the buses starts at 04:00
+const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'Asia/Jerusalem' });
+
+/** The kind of day of the buses in Israel at a time: 0 a weekday (Sunday to Thursday), 1 Friday, 2 Saturday. */
+export function dayKind(ms) {
+  return { Fri: 1, Sat: 2 }[weekday.format(ms - DAY_START_MS)] ?? 0;
+}
+
+/** "05:10 – 00:35": the first and the last time of a line on a kind of day. Empty if it does not run. */
+export function lineHours(line, kind) {
+  const first = line[1 + 2 * kind] ?? -1;
+  if (first < 0) return '';
+  const hhmm = (t) => `${String(Math.floor(t / 60) % 24).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+  return `${hhmm(first)} – ${hhmm(line[2 + 2 * kind])}`;
+}
+
+/** The stop id of the timetable inside the id that Transitous uses ("il-Israel-MOT_45038"). */
+export const gtfsId = (stopId) => stopId.slice(stopId.lastIndexOf('_') + 1);
+
+/** The file that has the lines of a stop. The build script puts a stop in file (stop id % 100). */
+export const linesFile = (stopId) => `data/lines/${Number(gtfsId(stopId)) % 100 || 0}.json`;
 
 // ---------- landmarks ----------
 // A landmark is [lat, lon, kind, rank, name, english name]. Rank 1 is the most useful.
