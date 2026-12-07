@@ -149,10 +149,14 @@ body.loading .bar { opacity: 1; transition-delay: .25s; }
 .chip-x[hidden] { display: none; }
 .chip input { width: 98px; transition: width .2s; border: 0; background: none; outline: none; font-size: 16px; font-weight: 600; padding: 0; }
 .chip input::placeholder { color: var(--text); font-weight: 600; font-size: 14px; }
-.chip:focus-within { box-shadow: var(--shadow), 0 0 0 2px var(--accent); }
-.chip.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
-.chip.on .ic { color: inherit; }
-.results:not([hidden]) + .chip { display: none; }
+.chip:not(.toggle):focus-within { box-shadow: var(--shadow), 0 0 0 2px var(--accent); }
+.chip.on, .chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.chip.on .ic, .chip[aria-pressed="true"] .ic { color: inherit; }
+.results:not([hidden]) + .chips { display: none; }
+/* The two chips share one row. The "Track a line" chip gives way when the row is too narrow. */
+.chips { display: flex; gap: 8px; max-width: 100%; }
+.chips .chip, .chip input { min-width: 0; }
+.chip.toggle { flex: none; cursor: pointer; font-size: 14px; font-weight: 600; }
 
 /* ---------- floating controls ---------- */
 .fab {

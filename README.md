@@ -23,8 +23,8 @@ Do not open `index.html` directly from the disk. The browser blocks the scripts 
 ### Stops
 
 - **See the stops.** The map opens on the stops near you. The stops are built into the app, so they show at once. A stop is a small sign on a pole, like the sign on the street. A yellow sign is a bus stop, a green sign is a light rail stop, and a red sign is a train station.
-- **Read a sign.** Under the picture are the 3 busiest lines of the stop, one in each row. The last row, for example `+20`, tells you that 20 more lines use the stop. If the map has no room for the rows, only the picture shows. Zoom in to see the rows.
-- **See all lines and their hours.** Tap the last row of a sign. A card opens on the map with all the lines of the stop. Each line shows its first bus and its last bus. Select "Sun – Thu", "Fri" or "Sat" to see a different kind of day. The card opens on the kind of day of today.
+- **Show the line numbers.** At first, a sign shows only its picture. Tap "Line numbers" below the search box. The 3 busiest lines of each stop then show under the picture, one in each row. The last row, for example `+20`, tells you that 20 more lines use the stop. If the map has no room for the rows, only the picture shows. Zoom in to see the rows. Tap "Line numbers" again to hide the rows. The app keeps your selection.
+- **See all lines and their hours.** Turn on "Line numbers". Then tap the last row of a sign. A card opens on the map with all the lines of the stop. Each line shows its first bus and its last bus. Select "Sun – Thu", "Fri" or "Sat" to see a different kind of day. The card opens on the kind of day of today.
 - **Find the stops.** If the map is too far out, the status pill says "Tap here to zoom in to the stops". Tap it.
 - **See the departures.** Tap a stop. The panel lists each line, its destination, and its next departure times. The list has only the buses of this stop. The stop on the other side of the street has its own list.
 - **See the buses that come.** When a stop is open, the map shows only the buses that go to that stop. A line that has a live bus shows "Live" and the distance of the bus.
@@ -64,16 +64,17 @@ node --test
 
 Do these manual checks in the browser:
 
-1. The map shows stops as small signs with line numbers. No bus shows.
-2. Tap the last row of a sign (`+20` or an arrow). A card opens with all the lines of the stop and their hours. Tap "Fri". The hours change.
-3. Tap a stop. A panel opens with lines and times. The status pill counts the buses that come to the stop.
-4. Tap a line in the panel. The map draws its route from the stop.
-5. Tap the map. The panel becomes small and stays open.
-6. Close the panel. Search for a place (Hebrew or English) and select a result. Route options appear on the map and in the list. The first card has the earliest arrival.
-7. Tap a faded route on the map. That option gets the full colour, and its card opens in the list.
-8. Select an option with a bus. The step list shows a live line for the bus. "Show" moves the map to the bus.
-9. Search for `hospital`. The first results are the nearest hospitals.
-10. Close the panel. The route disappears, and the map goes back to where it was.
+1. The map shows stops as small signs without line numbers. No bus shows.
+2. Tap "Line numbers". The signs show their lines, one in each row.
+3. Tap the last row of a sign (`+20` or an arrow). A card opens with all the lines of the stop and their hours. Tap "Fri". The hours change.
+4. Tap a stop. A panel opens with lines and times. The status pill counts the buses that come to the stop.
+5. Tap a line in the panel. The map draws its route from the stop.
+6. Tap the map. The panel becomes small and stays open.
+7. Close the panel. Search for a place (Hebrew or English) and select a result. Route options appear on the map and in the list. The first card has the earliest arrival.
+8. Tap a faded route on the map. That option gets the full colour, and its card opens in the list.
+9. Select an option with a bus. The step list shows a live line for the bus. "Show" moves the map to the bus.
+10. Search for `hospital`. The first results are the nearest hospitals.
+11. Close the panel. The route disappears, and the map goes back to where it was.
 
 ## Put it on your phones
 

@@ -29,6 +29,7 @@ const ICONS = {
   pin: '<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.3-7-11.2a7 7 0 0 1 14 0C19 14.7 12 21 12 21z"/><circle cx="12" cy="9.8" r="2.4"/></svg>',
   locate: '<svg viewBox="0 0 24 24"><path d="M3 11 21 3l-8 18-2.2-7.8z"/></svg>',
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.8h.01"/></svg>',
+  sign: '<svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="13" rx="2.5"/><path d="M6 8h12M6 12h12M12 16v5"/></svg>',
   chevron: '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
   wait: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   hospital: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8.5v7M8.5 12h7"/></svg>',
@@ -102,6 +103,7 @@ let fetchOk = false;      // false until a live fetch succeeds
 let lines = parseLines(store.get('babus.lines'));
 let trip = null;          // { dest, from, fromIsMe, itins, keys, sel, error }
 let stop = null;          // selected stop: { id, name, lat, lon, code, times, board, error }
+let showRows = store.get('babus.rows') === true; // line numbers on the signs. Off until the user turns them on.
 let openSign = null;      // stop whose list of all lines is open on the map: { ...stop, side, kind, lines, failed }
 let tracks = new Map();   // vehicle ref -> recent positions [{ lat, lon, t }]
 let selectedBus = null;   // vehicle ref
@@ -304,8 +306,9 @@ map.on('zoomend', () => { const r = stopRadius(); stops.forEach((m) => m.setRadi
 const PLATE_H = 16, ROW_H = 14, MORE_H = 15; // heights of the parts of a sign, the same as in style.css
 
 /**
- * The sign of each stop in view: a flag on a pole, like the yellow sign on the street. Under the picture are the
- * busiest lines, one in each row, and a row that opens the list of all lines. A list that has no free room is left out.
+ * The sign of each stop in view: a flag on a pole, like the yellow sign on the street. If the user turns on
+ * "Line numbers", the busiest lines are under the picture, one in each row, and a last row opens the list of all lines.
+ * A list that has no free room is left out.
  */
 function syncLabels() {
   labelLayer.clearLayers();
@@ -319,11 +322,11 @@ function syncLabels() {
     if (m.stop.id === openSign?.id || !view.contains(m.getLatLng())) continue;
     const at = map.latLngToContainerPoint(m.getLatLng());
     if (pin && at.distanceTo(pin) < 44) continue;
-    const rows = top.slice(0, 3);
+    const rows = showRows ? top.slice(0, 3) : [];
     // The last row opens the list: "+20" if the stop has more lines, an arrow if it does not.
     const more = count > rows.length ? `+${count - rows.length}` : '';
-    const w = Math.max(24, 10 + 6.8 * Math.max(more.length, ...rows.map((t) => t.length)));
-    items.push({ stop: m.stop, rows, more, x: at.x, y: at.y, w, h: PLATE_H + ROW_H * rows.length + MORE_H });
+    const w = rows.length ? Math.max(24, 10 + 6.8 * Math.max(more.length, ...rows.map((t) => t.length))) : 18;
+    items.push({ stop: m.stop, rows, more, x: at.x, y: at.y, w, h: PLATE_H + (rows.length && ROW_H * rows.length + MORE_H) });
   }
   // Stops with the most lines choose first, so they keep their list when space is short.
   items.sort((a, b) => b.stop.count - a.stop.count);
@@ -343,6 +346,18 @@ function syncLabels() {
       .on('click', () => selectStop(s)).addTo(labelLayer);
   });
 }
+
+const rowsToggle = $('rows-toggle');
+rowsToggle.setAttribute('aria-pressed', showRows);
+rowsToggle.addEventListener('click', () => {
+  showRows = !showRows;
+  store.set('babus.rows', showRows);
+  rowsToggle.setAttribute('aria-pressed', showRows);
+  // The rows show from LABEL_ZOOM. Without the zoom, a tap farther out changes nothing that the user can see.
+  if (showRows && map.getZoom() < LABEL_ZOOM) map.setZoom(LABEL_ZOOM);
+  if (!showRows) closeLines();
+  syncLabels();
+});
 
 // ---------- all lines of a stop and their hours, on the map ----------
 const signCard = L.marker([0, 0], { icon: L.divIcon({ className: 'lbl-wrap', iconSize: [0, 0] }), keyboard: false, zIndexOffset: 900 });
@@ -920,7 +935,7 @@ function aboutCard() {
   return h('div', { class: 'about' },
     h('div', { class: 'brand' }, h('img', { src: 'icon.svg', alt: '', width: 44, height: 44 }), 'Babus'),
     h('div', { class: 'p' }, h('div', { class: 'k', text: 'Reading the map' }),
-      'A yellow sign is a bus stop, a green sign is a light rail stop, and a red sign is a train station. The numbers under a sign are its lines, the busiest first. Tap the last row, for example "+4", to see all the lines of the stop and their first and last bus. In a trip, a dashed line is a walk and a solid line is a ride. The bus of your trip has a ring around it.'),
+      'A yellow sign is a bus stop, a green sign is a light rail stop, and a red sign is a train station. Turn on "Line numbers" to see the lines of each stop under its sign, the busiest first. Then tap the last row, for example "+4", to see all the lines of the stop and their first and last bus. In a trip, a dashed line is a walk and a solid line is a ride. The bus of your trip has a ring around it.'),
     h('div', { class: 'p' }, h('div', { class: 'k', text: 'Live buses' }),
       'Positions come from the Ministry of Transport through ', link('https://open-bus-map-search.hasadna.org.il/', 'Open Bus'),
       ' by Hasadna. They arrive 2 to 4 minutes late. Each bus shows how old its position is.'),
@@ -1082,7 +1097,7 @@ async function planTo(dest) {
   stopPin.remove();
   routeLayer.clearLayers();
   selectedBus = null;
-  $('lines-chip').hidden = true;
+  $('chips').hidden = true;
   showSheet('trip');
   drawTrip(false);
   refresh(); // clears the map: no stops and no buses while a trip is open
@@ -1141,7 +1156,7 @@ function clearTrip() {
   tripLayer.clearLayers();
   q.value = '';
   $('q-clear').hidden = true;
-  $('lines-chip').hidden = false;
+  $('chips').hidden = false;
   sheetMode = null;
   sheet.hidden = true;
   syncSheetHeight();
@@ -1270,8 +1285,8 @@ function freePart() {
   const sheetPx = sheet.hidden ? 0 : sheet.getBoundingClientRect().height;
   return wide.matches
     ? { paddingTopLeft: [Math.min(430, size.x * 0.5), 40], paddingBottomRight: [40, 96] }
-    // Top: the search box, and the "Track a line" box when it shows. Bottom: the panel, and the status pill above it (84).
-    : { paddingTopLeft: [36, $('lines-chip').hidden ? 96 : 144], paddingBottomRight: [36, Math.min(sheetPx + 84, size.y * 0.66)] };
+    // Top: the search box, and the row of chips when it shows. Bottom: the panel, and the status pill above it (84).
+    : { paddingTopLeft: [36, $('chips').hidden ? 96 : 144], paddingBottomRight: [36, Math.min(sheetPx + 84, size.y * 0.66)] };
 }
 
 function fitTo(bounds) {

@@ -65,14 +65,20 @@
       </button>
     </form>
     <ul id="results" class="card results" hidden></ul>
-    <label id="lines-chip" class="card chip">
-      <span class="ic" data-ic="bus"></span>
-      <input id="lines" type="text" placeholder="Track a line" autocomplete="off" enterkeyhint="done"
-             dir="auto" aria-label="Line numbers to track on the map">
-      <button id="lines-clear" type="button" class="chip-x" aria-label="Stop tracking lines" hidden>
-        <span class="ic" data-ic="x"></span>
+    <div id="chips" class="chips">
+      <label id="lines-chip" class="card chip">
+        <span class="ic" data-ic="bus"></span>
+        <input id="lines" type="text" placeholder="Track a line" autocomplete="off" enterkeyhint="done"
+               dir="auto" aria-label="Line numbers to track on the map">
+        <button id="lines-clear" type="button" class="chip-x" aria-label="Stop tracking lines" hidden>
+          <span class="ic" data-ic="x"></span>
+        </button>
+      </label>
+      <button id="rows-toggle" class="card chip toggle" type="button" aria-pressed="false"
+              aria-label="Show the line numbers on the stop signs">
+        <span class="ic" data-ic="sign"></span>Line numbers
       </button>
-    </label>
+    </div>
   </header>
 
   <button id="locate" class="card fab" type="button" aria-label="Go to my location">
